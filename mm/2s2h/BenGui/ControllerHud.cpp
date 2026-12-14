@@ -1,4 +1,5 @@
 #include "HudEditor.h"
+#include "MobileGyro.h"
 #include "BenGui.hpp"
 #include "2s2h/BenPort.h"
 #include "2s2h/ShipInit.hpp"
@@ -6,6 +7,8 @@
 #include <fast/resource/ResourceType.h>
 #include <libultraship/controller/controldevice/controller/Controller.h>
 #include <ship/controller/controldeck/ControlDeck.h>
+#include <ship/controller/controldevice/controller/mapping/sdl/SDLButtonToButtonMapping.h>
+#include <ship/controller/controldevice/controller/mapping/sdl/SDLAxisDirectionToButtonMapping.h>
 #include <ship/resource/File.h>
 #include <ship/resource/ResourceManager.h>
 #include <ship/resource/archive/ArchiveManager.h>
@@ -72,10 +75,11 @@ constexpr const char* labels[] = {
     "L1", "R1", "L2", "R2", "L3", "R3", "I", "II", "1", "2", "3", "4", "C<", "Cv", "C>", "C^", "LS", "RS"
 };
 constexpr const char* styles[] = {"Original", "Project Restoration", "Wind Waker HD"};
-constexpr const char* windLabelModes[] = {"ABXY / R", "Custom", "Off"};
+constexpr const char* windLabelModes[] = {"ABXY / R", "Custom", "Off", "BAYX / R"};
 enum RestorationLabelMode { REST_LABEL_ABXY, REST_LABEL_BAYX, REST_LABEL_NONE, REST_LABEL_CUSTOM, REST_LABEL_AUTO };
 constexpr const char* restorationLabelModes[] = {"ABXY", "BAYX", "No letters", "Custom", "Automatic"};
 constexpr std::array<const char*, 7> windLabels{"B", "Y", "X", "R", "A", "", ""};
+constexpr std::array<const char*, 7> windBAYX{"A", "X", "Y", "R", "B", "", ""};
 constexpr std::array<const char*, 7> restorationABXY{"B", "Y", "X", "ZR", "A", "", ""};
 constexpr std::array<const char*, 7> restorationBAYX{"A", "X", "Y", "ZR", "B", "", ""};
 constexpr std::array<const char*, 7> windNames{"B action", "Y item", "X item", "R item", "A action", "Tatl", "D-Pad"};
@@ -100,13 +104,14 @@ std::optional<CONTROLLERBUTTONS_T> ReadPresetGamepadButtons() {
     const auto deck = Ship::Context::GetRawInstance()->GetControlDeck();
     const auto gamepads = deck->GetConnectedPhysicalDeviceManager()->GetConnectedSDLGamepadsForPort(0);
     const bool wind = ControllerHud_GetStyle() == CONTROLLER_HUD_WIND_WAKER;
+    const bool swap = wind ? CVarGetInteger(kLabelMode, 0) == 3 : GetRestorationLabelMode() == REST_LABEL_BAYX;
     const bool blocked = deck->GamepadGameInputBlocked();
 
     const std::pair<SDL_GameControllerButton, CONTROLLERBUTTONS_T> buttons[] = {
-        { SDL_CONTROLLER_BUTTON_A, BTN_A },
-        { SDL_CONTROLLER_BUTTON_B, BTN_B },
-        { SDL_CONTROLLER_BUTTON_X, BTN_CDOWN },
-        { SDL_CONTROLLER_BUTTON_Y, BTN_CLEFT },
+        { SDL_CONTROLLER_BUTTON_A, swap ? BTN_B : BTN_A },
+        { SDL_CONTROLLER_BUTTON_B, swap ? BTN_A : BTN_B },
+        { SDL_CONTROLLER_BUTTON_X, swap ? BTN_CLEFT : BTN_CDOWN },
+        { SDL_CONTROLLER_BUTTON_Y, swap ? BTN_CDOWN : BTN_CLEFT },
         { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, wind ? BTN_CRIGHT : BTN_R },
         { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, BTN_L },
         { SDL_CONTROLLER_BUTTON_START, BTN_START },
@@ -117,6 +122,7 @@ std::optional<CONTROLLERBUTTONS_T> ReadPresetGamepadButtons() {
     };
 
     std::optional<CONTROLLERBUTTONS_T> result;
+    std::vector<SDL_GameController*> nonPreset;
     for (const auto& [instance, gamepad] : gamepads) {
         const auto tatl = SDL_GameControllerHasButton(gamepad, SDL_CONTROLLER_BUTTON_RIGHTSTICK)
                               ? SDL_CONTROLLER_BUTTON_RIGHTSTICK : SDL_CONTROLLER_BUTTON_BACK;
@@ -127,7 +133,10 @@ std::optional<CONTROLLERBUTTONS_T> ReadPresetGamepadButtons() {
             !SDL_GameControllerHasAxis(gamepad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) ||
             !std::all_of(std::begin(buttons), std::end(buttons), [gamepad](const auto& binding) {
                 return SDL_GameControllerHasButton(gamepad, binding.first);
-            })) continue;
+            })) {
+            nonPreset.push_back(gamepad);
+            continue;
+        }
 
         if (!result) result = 0;
         if (blocked) continue;
@@ -138,6 +147,26 @@ std::optional<CONTROLLERBUTTONS_T> ReadPresetGamepadButtons() {
         if (SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000) *result |= BTN_Z;
         if (SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000) {
             *result |= wind ? BTN_R : BTN_CRIGHT;
+        }
+    }
+    if (result && !blocked) {
+        constexpr CONTROLLERBUTTONS_T presetMask =
+            BTN_A | BTN_B | BTN_CLEFT | BTN_CDOWN | BTN_CRIGHT | BTN_CUP |
+            BTN_L | BTN_R | BTN_Z | BTN_START | BTN_DUP | BTN_DDOWN | BTN_DLEFT | BTN_DRIGHT;
+        for (const auto& [mask, button] : deck->GetControllerByPort(0)->GetAllButtons()) {
+            for (const auto& [id, mapping] : button->GetAllButtonMappings()) {
+                if (mapping->GetMappingType() != MAPPING_TYPE_GAMEPAD) continue;
+                const auto digital = std::dynamic_pointer_cast<Ship::SDLButtonToButtonMapping>(mapping);
+                const auto axis = std::dynamic_pointer_cast<Ship::SDLAxisDirectionToButtonMapping>(mapping);
+                if ((mask & presetMask) == 0 || (axis && axis->AxisIsStick())) {
+                    mapping->UpdatePad(*result);
+                } else {
+                    for (auto* pad : nonPreset) {
+                        if (digital) digital->UpdatePadForDevice(*result, pad);
+                        if (axis) axis->UpdatePadForDevice(*result, pad);
+                    }
+                }
+            }
         }
     }
     return result;
@@ -354,6 +383,10 @@ void BenGui::InstallControllerHudBindings() {
     auto controller = std::static_pointer_cast<LUS::Controller>(
         Ship::Context::GetRawInstance()->GetControlDeck()->GetControllerByPort(0));
     controller->SetGamepadButtonOverride(ReadPresetGamepadButtons);
+    for (uint8_t port = 0; port < 4; ++port) {
+        const auto input = Ship::Context::GetRawInstance()->GetControlDeck()->GetControllerByPort(port);
+        if (input) std::static_pointer_cast<LUS::Controller>(input)->SetGyroOverride(MobileGyro::Read);
+    }
 }
 
 extern "C" int ControllerHud_DpadEquipsEnabled() {
@@ -415,7 +448,7 @@ extern "C" void ControllerHud_GetLabel(HudEditorElementID id, char* label, size_
     }
 
     if (wind) {
-        snprintf(label, capacity, "%s", windLabels[id]);
+        snprintf(label, capacity, "%s", mode == 3 ? windBAYX[id] : windLabels[id]);
         return;
     }
     if (mode == REST_LABEL_BAYX) {
@@ -733,7 +766,7 @@ void BenGui::DrawControllerHudOptions() {
     } else if (wind) {
         ImGui::TextWrapped("The default Wind Waker labels may not match your controller bindings.");
     }
-    int mode = wind ? std::clamp(CVarGetInteger(kLabelMode, 0), 0, 2) : GetRestorationLabelMode();
+    int mode = wind ? std::clamp(CVarGetInteger(kLabelMode, 0), 0, 3) : GetRestorationLabelMode();
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.f);
     if (ImGui::Combo("Button Labels", &mode, wind ? windLabelModes : restorationLabelModes,
                      wind ? IM_ARRAYSIZE(windLabelModes) : IM_ARRAYSIZE(restorationLabelModes))) {
@@ -748,7 +781,9 @@ void BenGui::DrawControllerHudOptions() {
             if (ImGui::Combo(name, &label, labels, IM_ARRAYSIZE(labels))) SetOption(slot.labelCvar, label);
         }
     }
-    if (!wind || mode == 1) ImGui::TextUnformatted("Button labels only change the display.");
+    if (CVarGetInteger(kPresetBindings, 1)) {
+        ImGui::TextWrapped("ABXY and BAYX also arrange the preset face buttons on supported controllers.");
+    }
     ImGui::TextUnformatted("D-Pad item shortcuts are enabled by this preset.");
     ImGui::TextWrapped("For physical controllers. Turn off or hide touch controls to see this HUD.");
 }

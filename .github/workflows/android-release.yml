@@ -36,7 +36,7 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Check renderer and crash-report regressions
+      - name: Check renderer, crash reporting, and mobile input
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Ilibultraship/include tests/color-combiner-key.cpp -o /tmp/color-combiner-key-test
           /tmp/color-combiner-key-test
@@ -44,6 +44,8 @@ jobs:
           /tmp/crash-frame-walker-test
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Ilibultraship/include tests/texture-budget.cpp -o /tmp/texture-budget-test
           /tmp/texture-budget-test
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror tests/mobile-input-rules.cpp -o /tmp/mobile-input-test
+          /tmp/mobile-input-test
 
       - name: Install dependencies
         run: |

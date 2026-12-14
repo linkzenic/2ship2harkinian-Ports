@@ -1,4 +1,5 @@
 #include "BenInputEditorWindow.h"
+#include "MobileGyro.h"
 #include <ship/Context.h>
 #include <libultraship/bridge/consolevariablebridge.h>
 #include <ship/controller/controldevice/controller/mapping/ControllerRumbleMapping.h>
@@ -1133,6 +1134,7 @@ void BenInputEditorWindow::DrawAddGyroMappingButton(uint8_t port) {
 }
 
 void BenInputEditorWindow::DrawGyroSection(uint8_t port) {
+    if (MobileGyro::Draw(port)) return;
     auto mapping =
         Ship::Context::GetRawInstance()->GetControlDeck()->GetControllerByPort(port)->GetGyro()->GetGyroMapping();
     if (mapping != nullptr) {
