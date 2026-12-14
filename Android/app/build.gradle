@@ -6,7 +6,8 @@ def androidVcpkgRootArg = androidVcpkgRoot.replace('\\', '/')
 def portRelease = new Properties()
 new File(repoRoot, "ports-release.properties").withInputStream { portRelease.load(it) }
 def androidAppVersionCode = portRelease.getProperty('ANDROID_VERSION_CODE').toInteger()
-def androidAppVersionName = "${portRelease.getProperty('PORTS_VERSION')}.ports.${portRelease.getProperty('PORTS_REVISION')}"
+def androidAppVersionName = portRelease.getProperty('ANDROID_VERSION_NAME') ?:
+        "${portRelease.getProperty('PORTS_VERSION')}.ports.${portRelease.getProperty('PORTS_REVISION')}"
 if (buildAsApplication) {
     apply plugin: 'com.android.application'
 }
