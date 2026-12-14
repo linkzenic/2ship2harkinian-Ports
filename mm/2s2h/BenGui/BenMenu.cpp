@@ -166,10 +166,8 @@ extern "C" int TwoShipTouchRect(int slot,float* x,float* y,float* size) {
     if (!touchActive || slot<0 || slot>=10) return 0;
     std::lock_guard<std::mutex> guard(touchLayoutLock);
     if (!touchActive) return 0;
-#if defined(__IOS__)
-    // The transition scales the framebuffer but not the UIKit controls.
+    // The day change scales the game image but not the native touch overlay.
     if (gSaveContext.screenScaleFlag) return -1;
-#endif
     *x=touchAnchors[slot*3]; *y=touchAnchors[slot*3+1]; *size=touchAnchors[slot*3+2];
     touchContent.fetch_or(1 << (8+slot));
     return *size>0 ? 1 : -1;
