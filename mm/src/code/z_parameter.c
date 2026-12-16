@@ -6011,9 +6011,14 @@ static void Interface_DrawControllerButton(PlayState* play, HudEditorElementID i
         art = ControllerHud_GetArt(style, id == HUD_EDITOR_ELEMENT_C_RIGHT ? "extra-plate" : "");
     }
     if (art) {
+        if (!wind && id == HUD_EDITOR_ELEMENT_C_RIGHT) {
+            // Unbound draws this plate at 21 x 9. Keep the existing item and label anchors.
+            Interface_DrawControllerTextureRect(play, art, x - (21 - size) / 2,
+                                                y - (9 - CONTROLLER_HUD_RESTORATION_ZR_HEIGHT) / 2, 21, 9, alpha);
+            return;
+        }
         const bool shoulder = wind && id == HUD_EDITOR_ELEMENT_C_RIGHT;
-        const s16 height = shoulder ? CONTROLLER_HUD_WIND_R_HEIGHT :
-                           id == HUD_EDITOR_ELEMENT_C_RIGHT ? CONTROLLER_HUD_RESTORATION_ZR_HEIGHT : size;
+        const s16 height = shoulder ? CONTROLLER_HUD_WIND_R_HEIGHT : size;
         Interface_DrawControllerTextureRect(play, art, x, y - (shoulder ? 1 : 0), size, height, alpha);
         return;
     }

@@ -25,7 +25,8 @@ and tvOS. No separate HUD download is needed.
 
 - The [Project Restoration team](https://restoration.zora.re/hd-hud) created the
   HD atlas used for the button plate, outlined D-pad, Tatl prompt, and selected
-  English action prompts. The ZR plate is adapted from the ReMasked in-game HUD.
+  English action prompts. The ZR plate uses the exact bumper artwork rendered
+  by Unbound's Restoration HUD.
 - Hyrule Hysteria created the Wind Waker button artwork for
   [WWHD HUD and Gameplay for GameCube](https://gamebanana.com/mods/715287).
   The button artwork is included with permission; the game patch is not used.
