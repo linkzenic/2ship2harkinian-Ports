@@ -1,4 +1,5 @@
 #include "MiscBehavior.h"
+#include "Rando/SaveCompatibility.h"
 #include "Rando/Rando.h"
 #include "Rando/Spoiler/Spoiler.h"
 #include "Rando/Logic/Logic.h"
@@ -20,6 +21,8 @@ extern "C" {
 void Rando::MiscBehavior::OnFileCreate(s16 fileNum) {
     if (CVarGetInteger("gRando.Enabled", 0)) {
         gSaveContext.save.shipSaveInfo.saveType = SAVETYPE_RANDO;
+        memcpy(gSaveContext.save.shipSaveInfo.commitHash, Rando::SaveCompatibility::Upstream,
+               sizeof(gSaveContext.save.shipSaveInfo.commitHash));
         // Zero out the rando struct
         memset(&gSaveContext.save.shipSaveInfo.rando, 0, sizeof(gSaveContext.save.shipSaveInfo.rando));
         // Copy whatever the current dungeon keys are, they're initialized as -1 in the save, not 0

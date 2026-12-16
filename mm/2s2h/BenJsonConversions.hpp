@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 #include "build.h"
+#include "Rando/SaveCompatibility.h"
 
 extern "C" {
 #include "z64save.h"
@@ -144,15 +145,16 @@ inline void from_json(const json& j, ShipSaveInfo& shipSaveInfo) {
     j.at("fileCompletedAt").get_to(shipSaveInfo.fileCompletedAt);
     j.at("filePlaytime").get_to(shipSaveInfo.filePlaytime);
     j.at("respawn").get_to(shipSaveInfo.respawn);
-    j.at("commitHash").get_to(shipSaveInfo.commitHash);
-
     if (shipSaveInfo.saveType == SAVETYPE_RANDO) {
-        if (strcmp(shipSaveInfo.commitHash, gGitCommitHash) != 0) {
+        if (!Rando::SaveCompatibility::IsCompatible(j.at("commitHash"))) {
             SPDLOG_ERROR("Randomizer saves cannot be loaded from a different version.");
-            throw new std::runtime_error("Randomizer saves cannot be loaded from a different version.");
+            throw std::runtime_error("Randomizer saves cannot be loaded from a different version.");
         }
 
+        memcpy(shipSaveInfo.commitHash, Rando::SaveCompatibility::Upstream, sizeof(shipSaveInfo.commitHash));
         j.at("rando").get_to(shipSaveInfo.rando);
+    } else {
+        j.at("commitHash").get_to(shipSaveInfo.commitHash);
     }
 }
 

@@ -118,6 +118,7 @@ int SaveManager_MigrateSave(nlohmann::json& j) {
 }
 
 void SaveManager_WriteSaveFile(const std::filesystem::path& fileName, nlohmann::json j) {
+    Rando::SaveCompatibility::NormalizeSnapshots(j, SAVETYPE_RANDO);
     const std::filesystem::path savesFolderPath = SaveManager_GetSavesFolderPath();
     const std::filesystem::path filePath = savesFolderPath / fileName;
 

@@ -203,6 +203,18 @@ add_compile_definitions(CONTROLLERBUTTONS_T=uint32_t)
 ################################################################################
 # Sub-projects
 ################################################################################
+if(ANDROID)
+    include(FetchContent)
+    # Use SDL's device-specific Android haptics for its gamepad rumble API.
+    FetchContent_Declare(SDL2
+        GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+        GIT_TAG release-2.32.10
+        GIT_SHALLOW TRUE
+        PATCH_COMMAND ${CMAKE_COMMAND}
+            -Dpatch_file=${CMAKE_CURRENT_SOURCE_DIR}/CMake/patches/sdl2-android-gamepad-rumble.patch
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/libultraship/cmake/dependencies/git-patch.cmake
+        OVERRIDE_FIND_PACKAGE)
+endif()
 add_subdirectory(libultraship ${CMAKE_BINARY_DIR}/libultraship)
 if(CMAKE_SYSTEM_NAME STREQUAL "tvOS" AND TARGET SDL2-static)
     # The shared Apple toolchain also sets SDL's IOS compatibility variable,

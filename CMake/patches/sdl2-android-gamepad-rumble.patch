@@ -1,0 +1,49 @@
+diff --git a/src/joystick/android/SDL_sysjoystick.c b/src/joystick/android/SDL_sysjoystick.c
+--- a/src/joystick/android/SDL_sysjoystick.c
++++ b/src/joystick/android/SDL_sysjoystick.c
+@@ -34,6 +34,7 @@
+ #include "../../events/SDL_keyboard_c.h"
+ #include "../../core/android/SDL_android.h"
+ #include "../hidapi/SDL_hidapijoystick_c.h"
++#include "../../haptic/SDL_syshaptic.h"
+ 
+ #include "android/keycodes.h"
+ 
+@@ -589,7 +590,30 @@
+     return 0;
+ }
+ 
++static SDL_bool ANDROID_JoystickHasMotor(SDL_Joystick *joystick)
++{
++#ifdef SDL_HAPTIC_ANDROID
++    if (joystick->hwdata) {
++        /* Refresh SDL's device-id list (internally throttled), including hotplug. */
++        SDL_SYS_HapticInit();
++        return SDL_SYS_JoystickIsHaptic(joystick) == 1;
++    }
++#endif
++    return SDL_FALSE;
++}
++
+ static int ANDROID_JoystickRumble(SDL_Joystick *joystick, Uint16 low_frequency_rumble, Uint16 high_frequency_rumble)
+ {
++    if (ANDROID_JoystickHasMotor(joystick)) {
++        SDL_joylist_item *item = (SDL_joylist_item *)joystick->hwdata;
++        Uint16 strength = SDL_max(low_frequency_rumble, high_frequency_rumble);
++        if (strength) {
++            /* SDL resends sustained effects; bound each pulse in case the app exits. */
++            Android_JNI_HapticRun(item->device_id, strength / 65535.0f, SDL_RUMBLE_RESEND_MS + 100);
++        } else {
++            Android_JNI_HapticStop(item->device_id);
++        }
++        return 0;
++    }
+     return SDL_Unsupported();
+ }
+@@ -602,5 +626,5 @@
+ static Uint32 ANDROID_JoystickGetCapabilities(SDL_Joystick *joystick)
+ {
+-    return 0;
++    return ANDROID_JoystickHasMotor(joystick) ? SDL_JOYCAP_RUMBLE : 0;
+ }
+ 
