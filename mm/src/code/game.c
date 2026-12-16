@@ -150,8 +150,8 @@ void GameState_DrawEnd(GraphicsContext* gfxCtx) {
 
 void GameState_GetInput(GameState* gameState) {
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
-    extern void TwoShipRefreshTouch(void);
-    TwoShipRefreshTouch();
+    extern void TwoShipRefreshTouch(GameState*);
+    TwoShipRefreshTouch(gameState);
 #endif
     PadMgr_GetInput(gameState->input, true);
 }

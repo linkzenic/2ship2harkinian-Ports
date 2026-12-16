@@ -48,15 +48,22 @@ extern "C" void HudEditor_OverrideNextElementMode(HudEditorElementMode mode) {
 
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
 extern "C" int TwoShipTouchHudActive(void);
+extern "C" int TwoShipClassicTouchVisible(void);
 #endif
 static bool IntegratedTouchCorners() {
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
     if (hudEditorActiveElement != HUD_EDITOR_ELEMENT_MINIMAP && hudEditorActiveElement != HUD_EDITOR_ELEMENT_RUPEE_COUNTER) return false;
     const auto& elem = hudEditorElements[hudEditorActiveElement];
     int mode = CVarGetInteger(elem.modeCvar, HUD_EDITOR_ELEMENT_MODE_VANILLA);
-    return TwoShipTouchHudActive() && !CVarGetInteger("gSettings.TouchControls.NativeMapAndWallet",0) &&
-        CVarGetInteger("gSettings.TouchControls.Style",0)!=0 && !CVarGetInteger("gSettings.TouchControls.Disabled",0) &&
-        hudEditorOverrideNextElemMode == HUD_EDITOR_ELEMENT_MODE_NONE &&
+    if (mode == HUD_EDITOR_ELEMENT_MODE_HIDDEN || hudEditorOverrideNextElemMode != HUD_EDITOR_ELEMENT_MODE_NONE ||
+        CVarGetInteger("gSettings.TouchControls.Disabled", 0)) return false;
+    bool classic = CVarGetInteger("gSettings.TouchControls.Style", 0) == 0;
+    if (!(classic ? TwoShipClassicTouchVisible() : TwoShipTouchHudActive())) return false;
+    switch (CVarGetInteger("gSettings.TouchControls.MapAndWalletLayout", 0)) {
+        case 1: return false; // HUD Editor, including custom positions.
+        case 2: return true;  // Temporary override while the overlay is visible.
+    }
+    return !classic && !CVarGetInteger("gSettings.TouchControls.NativeMapAndWallet",0) &&
         (mode == HUD_EDITOR_ELEMENT_MODE_VANILLA || mode == (hudEditorActiveElement == HUD_EDITOR_ELEMENT_MINIMAP ?
             HUD_EDITOR_ELEMENT_MODE_MOVABLE_RIGHT : HUD_EDITOR_ELEMENT_MODE_MOVABLE_LEFT)) &&
         CVarGetInteger(elem.xCvar,elem.defaultX)==elem.defaultX && CVarGetInteger(elem.yCvar,elem.defaultY)==elem.defaultY;
@@ -158,8 +165,10 @@ void HudEditor_ModifyRectPosValuesFloat(f32* rectLeft, f32* rectTop) {
 #if defined(__IOS__) && !defined(__TVOS__)
             baseY = std::min(walletY * SCREEN_HEIGHT + 8.f * scale, SCREEN_HEIGHT - 6.f * scale);
 #else
-            // The room texture includes transparent space beneath the drawn map.
-            baseY = std::min(walletY * SCREEN_HEIGHT, SCREEN_HEIGHT - 10.f * scale) + 27;
+            // Room maps extend left and up from this corner. Leave a bottom
+            // margin even for rooms whose texture has no transparent padding.
+            *rectLeft += 8.f;
+            baseY = std::min(walletY * SCREEN_HEIGHT + 12.f, SCREEN_HEIGHT - 6.f);
 #endif
 #endif
         }

@@ -1,3 +1,4 @@
+#include "TouchFreeLook.h"
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
 extern "C" int TwoShipCameraAxis(int fallback,int vertical);
 #endif
@@ -31,6 +32,28 @@ extern bool IsBombchuFocused();
 
 // Static Data Used For Free Camera
 static bool sCanFreeLook = false;
+
+static bool SupportsFreeLook(Camera* camera) {
+    if (!camera || camera->setting <= CAM_SET_NONE || camera->setting >= CAM_SET_MAX ||
+        camera->mode < 0 || camera->mode >= CAM_MODE_MAX ||
+        !(sCameraSettings[camera->setting].validModes & (1u << camera->mode))) return false;
+    switch (sCameraSettings[camera->setting].cameraModes[camera->mode].funcId) {
+        case CAM_FUNC_NORMAL0: case CAM_FUNC_NORMAL1: case CAM_FUNC_NORMAL3: case CAM_FUNC_NORMAL4:
+        case CAM_FUNC_JUMP2: case CAM_FUNC_JUMP3: case CAM_FUNC_BATTLE1:
+        case CAM_FUNC_UNIQUE2: case CAM_FUNC_UNIQUE3: return true;
+        case CAM_FUNC_PARALLEL1: return camera->mode == CAM_MODE_HANG;
+        default: return false;
+    }
+}
+
+#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+bool TouchFreeLook::CameraEligible() {
+    return gPlayState && gPlayState->activeCamId == CAM_ID_MAIN && GET_PLAYER(gPlayState) &&
+           !gPlayState->pauseCtx.state && !gPlayState->msgCtx.msgMode &&
+           !(GET_PLAYER(gPlayState)->stateFlags2 & PLAYER_STATE2_USING_OCARINA) &&
+           SupportsFreeLook(GET_ACTIVE_CAM(gPlayState)) && !Player_InCsMode(gPlayState) && !IsBombchuFocused();
+}
+#endif
 
 static void GetFreeLookStick(int8_t* x, int8_t* y) {
     *x = sCamPlayState->state.input[0].cur.right_stick_x;
@@ -73,7 +96,7 @@ void UpdateFreeLookState(Camera* camera) {
     }
 }
 // Function based on several camera functions, including Camera_Parallel1
-bool Camera_FreeLook(Camera* camera) {
+bool Camera_FreeLook(Camera* camera, TouchFreeLook::Delta swipe) {
     Vec3f* eye = &camera->eye;
     Vec3f* at = &camera->at;
     Vec3f* eyeNext = &camera->eyeNext;
@@ -123,9 +146,10 @@ bool Camera_FreeLook(Camera* camera) {
     int8_t rightStickX;
     int8_t rightStickY;
     GetFreeLookStick(&rightStickX, &rightStickY);
-    f32 yawDiff = -rightStickX * 10.0f *
+    // One short screen edge of travel is half a turn, independent of frame rate.
+    f32 yawDiff = (-rightStickX * 10.0f - swipe.x * 32768.0f) *
                   (CVarGetFloat("gEnhancements.Camera.RightStick.CameraSensitivity.X", 1.0f));
-    f32 pitchDiff = rightStickY * 10.0f *
+    f32 pitchDiff = (rightStickY * 10.0f - swipe.y * 32768.0f) *
                     (CVarGetFloat("gEnhancements.Camera.RightStick.CameraSensitivity.Y", 1.0f));
 
 #ifdef __ANDROID__
@@ -185,7 +209,7 @@ bool Camera_FreeLook(Camera* camera) {
     return true;
 }
 
-bool Camera_CanFreeLook(Camera* camera) {
+bool Camera_CanFreeLook(Camera* camera, TouchFreeLook::Delta swipe) {
     int8_t rightStickX;
     int8_t rightStickY;
     GetFreeLookStick(&rightStickX, &rightStickY);
@@ -193,7 +217,7 @@ bool Camera_CanFreeLook(Camera* camera) {
     f32 camY = rightStickY * 10.0f;
 
 
-    if (!sCanFreeLook && (fabsf(camX) >= 15.0f || fabsf(camY) >= 15.0f)) {
+    if (!sCanFreeLook && (swipe.x != 0 || swipe.y != 0 || fabsf(camX) >= 15.0f || fabsf(camY) >= 15.0f)) {
         sCanFreeLook = true;
     }
     // Pressing Z will "Reset" Camera
@@ -215,31 +239,15 @@ bool Camera_CanFreeLook(Camera* camera) {
 void RegisterCameraFreeLook() {
     COND_VB_SHOULD(VB_USE_CUSTOM_CAMERA, CVarGetInteger("gEnhancements.Camera.FreeLook.Enable", 0), {
         Camera* camera = va_arg(args, Camera*);
-        switch (sCameraSettings[camera->setting].cameraModes[camera->mode].funcId) {
-            case CAM_FUNC_NORMAL0:
-            case CAM_FUNC_NORMAL1:
-            case CAM_FUNC_NORMAL3:
-            case CAM_FUNC_NORMAL4:
-            case CAM_FUNC_JUMP2:
-            case CAM_FUNC_JUMP3:
-            case CAM_FUNC_BATTLE1:
-            case CAM_FUNC_UNIQUE2:
-            case CAM_FUNC_UNIQUE3:
-                if (Camera_CanFreeLook(camera)) {
-                    Camera_FreeLook(camera);
-                    *should = false;
-                }
-                break;
-            case CAM_FUNC_PARALLEL1:
-                if (camera->mode == CAM_MODE_HANG) {
-                    if (Camera_CanFreeLook(camera)) {
-                        Camera_FreeLook(camera);
-                        *should = false;
-                    }
-                }
-                break;
-            default:
-                break;
+        if (SupportsFreeLook(camera)) {
+            TouchFreeLook::Delta swipe{};
+#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+            if (gPlayState && camera == GET_ACTIVE_CAM(gPlayState)) swipe = TouchFreeLook::input.Take();
+#endif
+            if (Camera_CanFreeLook(camera, swipe)) {
+                Camera_FreeLook(camera, swipe);
+                *should = false;
+            }
         }
     });
 

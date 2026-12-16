@@ -297,6 +297,7 @@ final class IntegratedTouchView extends View {
         float length=(float)Math.hypot(c.dx,c.dy);
         if(length>1){c.dx/=length;c.dy/=length;}
         if(c.stick==0) host.integratedTouchStick(Math.round(c.dx*85),Math.round(-c.dy*85));
+        else if (host.moveLook(this, x, y, host.integratedCameraGesture())) host.integratedLook(0,0,false);
         else host.integratedLook(c.dx,c.dy,true);
     }
     private boolean isFloating(Control c) {
@@ -358,15 +359,20 @@ final class IntegratedTouchView extends View {
             // Item-bearing centers remain transparent so native HD icon textures show through.
             boolean hasContent = !editing && c.slot >= 0 && (state & (1 << (8+c.slot))) != 0;
             int alpha = editing ? (visible ? 190 : 45) : Math.round(255 * opacity * (hasContent ? .12f : .70f));
-            boolean transparentBase = c.stick >= 0 && (transparentSticks || isFloating(c)) && !editing;
+            boolean transparentBase = c.stick >= 0 && transparentSticks && !editing;
+            RectF base = c.bounds;
+            if (!editing && isFloating(c)) {
+                base = new RectF(c.bounds);
+                base.offset(c.cx - base.centerX(), c.cy - base.centerY());
+            }
             if (transparentBase) alpha = 0;
             paint.setColor((c.color&0xffffff)|(alpha<<24));
-            if(c.stick>=0 || Math.abs(c.bounds.width()-c.bounds.height())<.5f)canvas.drawOval(c.bounds,paint);
+            if(c.stick>=0 || Math.abs(c.bounds.width()-c.bounds.height())<.5f)canvas.drawOval(base,paint);
             else canvas.drawRoundRect(c.bounds,12*unit,12*unit,paint);
             paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth((selected.equals(c.key)?3:1.5f)*unit);
             paint.setColor(editing&&selected.equals(c.key)?0xffffcf64:editing&&!visible?0xff777777:((Math.round(opacity*255)<<24)|(c.color&0xffffff)));
             if (transparentBase) paint.setColor(Color.TRANSPARENT);
-            if(c.stick>=0 || Math.abs(c.bounds.width()-c.bounds.height())<.5f)canvas.drawOval(c.bounds,paint);
+            if(c.stick>=0 || Math.abs(c.bounds.width()-c.bounds.height())<.5f)canvas.drawOval(base,paint);
             else canvas.drawRoundRect(c.bounds,12*unit,12*unit,paint);
             paint.setStyle(Paint.Style.FILL);paint.setColor(Color.WHITE);
             float buttonScale = Math.min(c.bounds.width(),c.bounds.height()) / (c.key.equals("a") && mode==2 ? 74*unit : 58*unit);
@@ -526,13 +532,16 @@ final class IntegratedTouchView extends View {
             if(chosen.key.equals("eye")){cancelInputs();shown=!shown;layoutControls();return true;}
             if(chosen.key.equals("settings")){cancelInputs();host.nativeGamepadBackPressed();return true;}
             chosen.pointer=id;fingers.put(id,chosen);
+            if(chosen.stick==1)host.beginLook(x,y);
             if(chosen.stick>=0){if(isFloating(chosen)){chosen.cx=x;chosen.cy=y;}move(chosen,x,y);}
             else if((state&1)!=0)host.integratedMenuButton(chosen.mask,true);
             else host.integratedTouchButton(chosen.mask,true);
             invalidate();return true;
         }
         if(action==MotionEvent.ACTION_MOVE){for(int i=0;i<e.getPointerCount();i++){Control c=fingers.get(e.getPointerId(i));if(c!=null&&c.stick>=0)move(c,e.getX(i),e.getY(i));}invalidate();return fingers.size()>0;}
-        if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_POINTER_UP){Control c=fingers.get(id);if(c!=null){host.integratedMenuButton(c.mask,false);release(c);fingers.remove(id);invalidate();return true;}}
+        if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_POINTER_UP){Control c=fingers.get(id);if(c!=null){
+            if(c.stick==1)host.moveLook(this,e.getX(index),e.getY(index),host.integratedCameraGesture());
+            host.integratedMenuButton(c.mask,false);release(c);fingers.remove(id);invalidate();return true;}}
         if(action==MotionEvent.ACTION_CANCEL){cancelInputs();layoutControls();return true;}
         return fingers.size()>0;
     }

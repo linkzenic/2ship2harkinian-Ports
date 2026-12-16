@@ -1031,6 +1031,23 @@ public class MainActivity extends SDLActivity{
     }
     native void integratedTouchLayout(float[] anchors, boolean active, boolean fairy);
     native void integratedCamera(int x,int y);
+    native boolean touchLookDelta(float x, float y);
+    native void cancelLookDelta();
+    private float lastLookX, lastLookY;
+    void beginLook(float x, float y) { lastLookX = x; lastLookY = y; }
+    boolean moveLook(View view, float x, float y, boolean camera) {
+        View screen = view.getRootView();
+        float edge = Math.max(1, Math.min(screen.getWidth(), screen.getHeight()));
+        float dx = (x - lastLookX) / edge, dy = (y - lastLookY) / edge;
+        beginLook(x, y);
+        return camera && touchLookDelta(dx, dy);
+    }
+    boolean integratedCameraGesture() {
+        int scene = integratedTouchState();
+        if ((scene & (1 | 64 | 128)) != 0) return false;
+        int mode = preferences.getInt("GameCube C-stick mode", 2);
+        return touchStyle != 2 || (mode != 0 && (mode != 2 || (scene & 16) != 0));
+    }
     private int touchCameraButtons;
     void integratedLook(float x, float y, boolean active) {
         if (touchStyle == 2) {
@@ -1542,6 +1559,7 @@ public class MainActivity extends SDLActivity{
                             rightStickPointerId = event.getPointerId(pointerIndex);
                             rightStickStartX = event.getX(pointerIndex);
                             rightStickStartY = event.getY(pointerIndex);
+                            beginLook(rightStickStartX, rightStickStartY);
                         }
                         return true;
                     }
@@ -1549,6 +1567,11 @@ public class MainActivity extends SDLActivity{
                     case MotionEvent.ACTION_MOVE: {
                         int pointerIndex = event.findPointerIndex(rightStickPointerId);
                         if (pointerIndex >= 0) {
+                            if (moveLook(v, event.getX(pointerIndex), event.getY(pointerIndex), true)) {
+                                setAxis(ControllerButtons.AXIS_RX, (short) 0);
+                                setAxis(ControllerButtons.AXIS_RY, (short) 0);
+                                return true;
+                            }
                             // Displacement from the initial contact behaves like a
                             // physical stick held away from centre until released.
                             float deltaX = event.getX(pointerIndex) - rightStickStartX;
@@ -1575,10 +1598,13 @@ public class MainActivity extends SDLActivity{
                     case MotionEvent.ACTION_POINTER_UP:
                     case MotionEvent.ACTION_UP:
                         if (event.getPointerId(event.getActionIndex()) == rightStickPointerId) {
+                            int i = event.getActionIndex();
+                            moveLook(v, event.getX(i), event.getY(i), true);
                             resetRightTouch();
                         }
                         return true;
                     case MotionEvent.ACTION_CANCEL:
+                        cancelLookDelta();
                         resetRightTouch();
                         return true;
                     default:

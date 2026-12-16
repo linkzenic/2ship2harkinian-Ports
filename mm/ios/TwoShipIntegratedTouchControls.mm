@@ -59,6 +59,7 @@ UIFont* TouchFont(CGFloat size) {
     uintptr_t _editorFinger;
     int _state,_corner;
     unsigned _cameraButtons;
+    CGPoint _lastLook;
     float _dragX,_dragY,_resizeX,_resizeY,_resizeW,_resizeH,_resizeScale,_fixedX,_fixedY;
     CGRect _toolbar[4];
     BOOL _editing,_shown,_suspended,_menuVisible;
@@ -173,9 +174,12 @@ UIFont* TouchFont(CGFloat size) {
     for(auto& c:_layout.controls)[self releaseControl:c];
     _fingers.clear();TwoShipIntegratedReset();[self updateCameraX:0 y:0];
 }
-- (void)updateCameraX:(float)x y:(float)y {
-    const bool buttons = _config.style==2 && !(_state&128) &&
+- (BOOL)usesCameraButtons {
+    return _config.style==2 && !(_state&128) &&
         (_config.cameraMode==0 || (_config.cameraMode==2 && !(_state&16)));
+}
+- (void)updateCameraX:(float)x y:(float)y {
+    const bool buttons = [self usesCameraButtons];
     const unsigned next = buttons ? (x>.5f?1:x<-.5f?2:0) | (y>.5f?4:y<-.5f?8:0) : 0;
     TwoShipIntegratedButton(_cameraButtons & ~next, false);
     TwoShipIntegratedButton(next & ~_cameraButtons, true);
@@ -187,6 +191,8 @@ UIFont* TouchFont(CGFloat size) {
     c.dx=(p.x-c.cx)/r;c.dy=(p.y-c.cy)/r;float length=hypot(c.dx,c.dy);
     if(length>1) { c.dx/=length;c.dy/=length; }
     if(c.stick==0)TwoShipIntegratedStick(lround(c.dx*85),lround(-c.dy*85));
+    else if (TwoShipTouchLookMove(p,_lastLook,self.bounds.size,!(_state&(1|64|128)) && ![self usesCameraButtons]))
+        [self updateCameraX:0 y:0];
     else [self updateCameraX:c.dx y:c.dy];
 }
 - (void)startEditing {
@@ -242,8 +248,9 @@ UIFont* TouchFont(CGFloat size) {
 
         if(!_editing&&c.stick>=0&&[self floating:c]&&!down)continue;
         bool content=!_editing&&c.slot>=0&&(_state&(1<<(8+c.slot)));
-        bool transparent=!_editing&&c.stick>=0&&(_config.transparent||[self floating:c]);
+        bool transparent=!_editing&&c.stick>=0&&_config.transparent;
         CGRect b=TouchRect(c.bounds);bool round=c.stick>=0||fabs(c.bounds.w-c.bounds.h)<.5f;
+        if(!_editing&&[self floating:c]) b.origin=CGPointMake(c.cx-b.size.width/2,c.cy-b.size.height/2);
         UIBezierPath* path=round?[UIBezierPath bezierPathWithOvalInRect:b]:[UIBezierPath bezierPathWithRoundedRect:b cornerRadius:12*u];
         if(!(_config.style==3&&TouchHud::DpadDirection(c.key))) {
             [Color(c.color,transparent?0:_editing?(visible?.74:.18):_config.opacity*(content?.12:.70)) setFill];[path fill];
@@ -348,6 +355,7 @@ UIFont* TouchFont(CGFloat size) {
         if(chosen->key=="settings"){[self cancelInputs];TwoShipIOS_RequestMenuToggle();continue;}
         _fingers[(uintptr_t)(__bridge void*)touch]=chosen->key;
         if(chosen->stick>=0) {
+            if(chosen->stick==1)_lastLook=p;
             if([self floating:*chosen]){chosen->cx=p.x;chosen->cy=p.y;}
             [self moveStick:*chosen point:p];
         } else TwoShipIntegratedButton(chosen->mask,YES);
@@ -382,7 +390,13 @@ UIFont* TouchFont(CGFloat size) {
             _editorFinger=0;_dragKey.clear();_corner=-1;[self rebuild];
         }
         auto owner=_fingers.find(id);if(owner==_fingers.end())continue;
-        auto c=_layout.find(owner->second);if(c)[self releaseControl:*c];_fingers.erase(owner);
+        auto c=_layout.find(owner->second);
+        if(c&&c->stick==1) {
+            if(cancelled) TouchFreeLook::input.Clear();
+            else TwoShipTouchLookMove([touch locationInView:self],_lastLook,self.bounds.size,
+                                      !(_state&(1|64|128)) && ![self usesCameraButtons]);
+        }
+        if(c)[self releaseControl:*c];_fingers.erase(owner);
     }
     [self setNeedsDisplay];
 }

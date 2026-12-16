@@ -115,6 +115,7 @@ void BenGui::BenMenu::ApplyMobileMenuScale(bool force) {
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
 #include <atomic>
 #include <mutex>
+#include "2s2h/Enhancements/Camera/TouchFreeLook.h"
 static std::atomic<unsigned> touchButtons{0}, touchStick{0}, touchPending{0}, touchRight{0};
 static std::atomic<bool> touchMapRequested{false};
 extern "C" int TwoShipConsumeMapTap(void) { return touchMapRequested.exchange(false); }
@@ -129,6 +130,7 @@ void TwoShipIntegratedStick(int x,int y) {
     touchStick.store((x & 255) | ((y & 255) << 8));
 }
 void TwoShipIntegratedReset() {
+    TouchFreeLook::input.Clear();
     touchButtons.store(0); touchStick.store(0); touchPending.store(0);
     touchMapRequested = false;
     touchRight.store(0);
@@ -151,6 +153,12 @@ float TwoShipTouchFooterTop() { return touchFooterTop.load(); }
 void TwoShipIntegratedFooterTop(float y) { touchFooterTop.store(y); }
 #endif
 extern "C" void TwoShipWalletCenter(float* x, float* y) {
+    if (CVarGetInteger("gSettings.TouchControls.Style", 0) == 0) {
+        // Classic does not publish layout anchors. Never reuse a previous layout's wallet.
+        *x = .84f;
+        *y = .945f;
+        return;
+    }
     std::lock_guard<std::mutex> guard(touchLayoutLock);
     *x = touchAnchors[30] > 0 ? touchAnchors[30] : .84f;
     *y = touchAnchors[31] > 0 ? touchAnchors[31] : .945f;
@@ -173,10 +181,12 @@ extern "C" int TwoShipTouchRect(int slot,float* x,float* y,float* size) {
     return *size>0 ? 1 : -1;
 }
 int TwoShipIntegratedState() { return touchScene.load(); }
-extern "C" void TwoShipRefreshTouch(void) {
-    if (!CVarGetInteger("gSettings.TouchControls.Style",0)) { touchScene.store(0); return; }
+extern "C" void TwoShipRefreshTouch(GameState* state) {
     auto context=Ship::Context::GetRawInstance();
     bool menu=context && context->GetWindow() && context->GetWindow()->GetGui() && context->GetWindow()->GetGui()->GetMenuOrMenubarVisible();
+    TouchFreeLook::input.BeginFrame(!menu && gPlayState && state == &gPlayState->state && CVarGetInteger(TouchFreeLook::Mode,0) == 1 &&
+        CVarGetInteger("gEnhancements.Camera.FreeLook.Enable",0) && TouchFreeLook::CameraEligible());
+    if (!CVarGetInteger("gSettings.TouchControls.Style",0)) { touchScene.store(0); return; }
     bool playing=gPlayState && GET_PLAYER(gPlayState) && (GET_PLAYER(gPlayState)->stateFlags2 & PLAYER_STATE2_USING_OCARINA);
     touchScene.store((menu ? 1 : 0) | 32 |
         (CVarGetInteger("gEnhancements.Camera.FreeLook.Enable",0) ? 16 : 0) |
@@ -218,6 +228,12 @@ extern "C" void TwoShipMergeTouch(OSContPad* pad) {
 }
 #if defined(__ANDROID__)
 static std::atomic<bool> classicTouchVisible{true};
+extern "C" JNIEXPORT jboolean JNICALL Java_com_twoshipfork_mm_MainActivity_touchLookDelta(JNIEnv*, jobject, jfloat x, jfloat y) {
+    return TouchFreeLook::input.Move(x, y);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_MainActivity_cancelLookDelta(JNIEnv*, jobject) {
+    TouchFreeLook::input.Clear();
+}
 extern "C" int TwoShipClassicTouchVisible(void) { return classicTouchVisible.load(); }
 extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_MainActivity_setClassicTouchVisible(JNIEnv*, jobject, jboolean visible) {
     classicTouchVisible.store(visible);
@@ -320,8 +336,8 @@ static void DrawTouchOptions(WidgetInfo&) {
     UIWidgets::CheckboxOptions stickOptions;
     stickOptions.color = BenGui::GetMenuThemeColor();
     if (UIWidgets::Checkbox("Floating Right Stick",&floating,stickOptions)) SyncTouchMenu(style,18,floating);
+    stickOptions.Tooltip("Hides the ring on fixed and floating sticks. The knob stays visible during use.");
     if (UIWidgets::Checkbox("Hide Stick Backgrounds",&transparent,stickOptions)) SyncTouchMenu(style,19,transparent);
-    ImGui::TextWrapped("Floating sticks appear where you touch and are hidden at rest. Hiding a stick background keeps its knob visible during use.");
     ImGui::TextUnformatted("Appearance (shared by N64, GameCube and Modern)");
     TouchChoice(style,16,"Button size","75%\0" "100%\0" "125%\0" "150%\0");
     TouchChoice(style,17,"Button opacity","15%\0" "35%\0" "55%\0" "75%\0" "100%\0");
@@ -1238,15 +1254,19 @@ void BenMenu::AddSettings() {
     path.sidebarName = "Touch Controls";
     path.column = SECTION_COLUMN_1;
     AddSidebarEntry("Settings", "Touch Controls", 2);
-    static const std::unordered_map<int32_t,const char*> touchStyles = {{0,"Classic"},{1,"N64"},{2,"GameCube"},{3,"Modern"}};
-    AddWidget(path,"Layout",WIDGET_CVAR_COMBOBOX).CVar("gSettings.TouchControls.Style")
-        .Callback([](WidgetInfo&){ IntegratedTouchMenu(false); }).Options(ComboboxOptions().ComboMap(&touchStyles).DefaultIndex(0));
-    auto integratedOnly = [](WidgetInfo& info){ info.isHidden = CVarGetInteger("gSettings.TouchControls.Style",0)==0; };
     AddWidget(path,"Move and Resize Touch Controls",WIDGET_BUTTON).PreFunc([](WidgetInfo& info) {
         info.isHidden = CVarGetInteger("gSettings.TouchControls.Style",0)==0;
         info.options->disabled = CVarGetInteger("gSettings.TouchControls.Disabled",0)!=0;
         info.options->disabledTooltip = "Enable touch controls to edit their positions.";
-    }).Callback([](WidgetInfo&){ IntegratedTouchMenu(true); });
+    }).Options(ButtonOptions().Size(Sizes::Inline)).Callback([](WidgetInfo&){ IntegratedTouchMenu(true); });
+    static const std::unordered_map<int32_t,const char*> touchStyles = {{0,"Classic"},{1,"N64"},{2,"GameCube"},{3,"Modern"}};
+    AddWidget(path,"Layout",WIDGET_CVAR_COMBOBOX).CVar("gSettings.TouchControls.Style")
+        .Callback([](WidgetInfo&){ IntegratedTouchMenu(false); }).Options(ComboboxOptions().ComboMap(&touchStyles).DefaultIndex(0));
+    auto integratedOnly = [](WidgetInfo& info){ info.isHidden = CVarGetInteger("gSettings.TouchControls.Style",0)==0; };
+    static const std::unordered_map<int32_t,const char*> lookModes = {{0,"Virtual Stick"},{1,"Swipe"}};
+    AddWidget(path,"Touch Free Look",WIDGET_CVAR_COMBOBOX).CVar(TouchFreeLook::Mode)
+        .Options(ComboboxOptions().ComboMap(&lookModes).DefaultIndex(0).Tooltip(
+            "Requires Free Look. Swipe turns the camera only while your finger moves. Virtual Stick keeps turning while held off-center."));
     AddWidget(path, "Floating Left Stick", WIDGET_CVAR_CHECKBOX)
         .CVar("gSettings.TouchControls.FloatingLeftStick")
         .Callback([](WidgetInfo& info) {
@@ -1258,13 +1278,13 @@ void BenMenu::AddSettings() {
     SetMobileTouchLeftStickFloating(
         CVarGetInteger("gSettings.TouchControls.FloatingLeftStick", 1) != 0);
     AddWidget(path,"Touch Appearance and Sticks",WIDGET_CUSTOM).PreFunc(integratedOnly).CustomFunction(DrawTouchOptions);
-    AddWidget(path,"Keep Native Minimap and Rupee Positions",WIDGET_CVAR_CHECKBOX)
-        .PreFunc(integratedOnly)
-        .CVar("gSettings.TouchControls.NativeMapAndWallet")
-        .Options(CheckboxOptions().Tooltip("Keep your normal HUD positions with N64, GameCube, and Modern touch controls."));
-    AddWidget(path,"Enable Extra D-pad Item Slots",WIDGET_CVAR_CHECKBOX)
-        .CVar("gEnhancements.Dpad.DpadEquips")
-        .Options(CheckboxOptions().Tooltip("Enables four extra item slots for touch and physical controls. To use touch X for an extra item, assign X to D-up here, then highlight the item in the inventory and tap X to equip it."));
+    static const std::unordered_map<int32_t, const char*> cornerModes = {
+        {0, "Layout Default"}, {1, "Use HUD Positions"}, {2, "Swap Minimap and Rupees"}
+    };
+    AddWidget(path, "Minimap and Rupees", WIDGET_CVAR_COMBOBOX).CVar("gSettings.TouchControls.MapAndWalletLayout")
+        .Options(ComboboxOptions().ComboMap(&cornerModes).DefaultIndex(0).Tooltip(
+            "Layout Default keeps your previous behavior. Swap puts the minimap on the left and rupees on the right "
+            "while touch controls are visible. Your HUD Editor positions are not changed."));
     AddWidget(path,"Manual Low-Ledge Vault (Touch)",WIDGET_CVAR_CHECKBOX).CVar("gSettings.TouchControls.ManualVault")
         .PreFunc([](WidgetInfo& info) {
             info.isHidden = CVarGetInteger("gSettings.TouchControls.Style",0)==0;
@@ -1741,7 +1761,8 @@ void BenMenu::AddEnhancements() {
         .Options(CheckboxOptions().Tooltip("Z + A to Jump and B while midair to Jump Attack."));
     AddWidget(path, "Dpad Equips", WIDGET_CVAR_CHECKBOX)
         .CVar("gEnhancements.Dpad.DpadEquips")
-        .Options(CheckboxOptions().Tooltip("Allows you to equip items to your D-pad."));
+        .Options(CheckboxOptions().Tooltip("Equip items to the four D-pad directions. The Project Restoration and "
+                                           "Wind Waker HD controller HUD presets enable these slots even when this is off."));
     AddWidget(path, "Unequip Items", WIDGET_CVAR_CHECKBOX)
         .CVar("gEnhancements.Equipment.ItemUnequip")
         .Options(CheckboxOptions().Tooltip("In the pause menu, press the same C-button or D-pad button an item is "

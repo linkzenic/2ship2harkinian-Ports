@@ -300,6 +300,7 @@ void SetAxis(int axis, CGFloat value) {
 @property(nonatomic, strong) UIView* base;
 @property(nonatomic, strong) UIView* knob;
 @property(nonatomic) CGPoint origin;
+@property(nonatomic) CGPoint lastLook;
 @property(nonatomic) CGFloat diameter;
 @property(nonatomic) int axisX;
 @property(nonatomic) int axisY;
@@ -361,12 +362,18 @@ void SetAxis(int axis, CGFloat value) {
         dy *= radius / length;
     }
     _knob.center = CGPointMake(_diameter * 0.5 + dx, _diameter * 0.5 + dy);
+    if (_axisX == kAxisRightX && TwoShipTouchLookMove(point, _lastLook, self.window.bounds.size, true)) {
+        SetAxis(_axisX, 0);
+        SetAxis(_axisY, 0);
+        return;
+    }
     SetAxis(_axisX, dx / radius * SDL_MAX_SINT16);
     SetAxis(_axisY, dy / radius * SDL_MAX_SINT16);
 }
 
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
     UITouch* touch = touches.anyObject;
+    _lastLook = [touch locationInView:self];
     if (_floating) {
         _origin = [touch locationInView:self];
         _base.center = _origin;
@@ -380,10 +387,13 @@ void SetAxis(int axis, CGFloat value) {
 }
 
 - (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (_axisX == kAxisRightX) TwoShipTouchLookMove([touches.anyObject locationInView:self], _lastLook,
+                                                    self.window.bounds.size, true);
     [self cancelInput];
 }
 
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (_axisX == kAxisRightX) TouchFreeLook::input.Clear();
     [self cancelInput];
 }
 
