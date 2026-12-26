@@ -14,6 +14,10 @@ struct Field {
     int selection = 0;
     int current = 0, low = 0, high = 0, units = 1;
     std::function<void(int)> write;
+    std::function<void(const std::string&)> rename;
+    std::function<std::string(int)> display;
+    bool toggle=false, movingClock=false;
+    int medium=10, large=100;
 };
 struct Session {
     uintptr_t play, player;

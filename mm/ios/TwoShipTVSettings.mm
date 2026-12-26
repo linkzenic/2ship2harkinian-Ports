@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <algorithm>
 
 // Keep the native Wind Waker TV layout and typography, with 2 Ship's own setting model.
@@ -391,7 +392,7 @@ static UIImage* Symbol(NSString* label) {
         : @"↑ / ↓  Navigate     A  Select     B  Back";
     if (snapshot->savePage && snapshot->editing) {
         hint=@"ZL / ZR  Large steps";
-        action=_rangeBox.hidden?@"↑ / ↓  Choose     A  Apply     B  Cancel":@"← / →  Adjust     ↑ / ↓  ×10     A  Apply     B  Cancel";
+        action=_rangeBox.hidden?@"↑ / ↓  Choose     A  Apply     B  Cancel":@"← / →  Adjust     ↑ / ↓  Larger step     A  Apply     B  Cancel";
     }
     _footer.text=[NSString stringWithFormat:@"L / R  Tabs       %@       %@       Select  Resume",hint,action];
     [self setNeedsLayout];
@@ -401,8 +402,67 @@ static UIImage* Symbol(NSString* label) {
 }
 @end
 
+// UIKit owns the draft. Only the game thread may apply a completed edit.
+static std::mutex nameLock;
+static unsigned nameRequest;
+static bool nameReady, nameAccepted;
+static std::string nameResult;
+@interface TSNameField : UITextField <UITextFieldDelegate>
+@property(nonatomic) unsigned request;
+@end
+@implementation TSNameField
+- (void)finish:(BOOL)accepted {
+    { std::lock_guard guard(nameLock);
+      if (self.request==nameRequest && !nameReady) {
+          nameResult=accepted ? (self.text.UTF8String ?: "") : "";
+          nameReady=true; nameAccepted=accepted;
+      }
+    }
+    self.delegate=nil;
+    [self resignFirstResponder];
+    [self removeFromSuperview];
+}
+- (BOOL)textField:(UITextField*)field shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString*)text {
+    NSString* candidate=[field.text stringByReplacingCharactersInRange:range withString:text];
+    NSCharacterSet* allowed=[NSCharacterSet characterSetWithCharactersInString:@"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz -."];
+    return candidate.length<=8 && [candidate rangeOfCharacterFromSet:allowed.invertedSet].location==NSNotFound;
+}
+- (BOOL)textFieldShouldReturn:(UITextField*)field {
+    if (![field.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length) return NO;
+    [self finish:YES]; return YES;
+}
+- (void)textFieldDidEndEditing:(UITextField*)field { [self finish:NO]; }
+@end
+
 namespace TVSettings {
 static TSSettingsPanel* panel;
+static TSNameField* nameField;
+void BeginNameEntry(const std::string& text) {
+    unsigned token;
+    { std::lock_guard guard(nameLock); token=++nameRequest; nameReady=false; nameAccepted=false; nameResult.clear(); }
+    NSString* initial=[NSString stringWithUTF8String:text.c_str()] ?: @"";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        { std::lock_guard guard(nameLock); if (token!=nameRequest) return; }
+        TSNameField* f=[[TSNameField alloc] initWithFrame:CGRectMake(0,0,440,72)];
+        nameField=f; f.request=token; f.delegate=f; f.text=initial; f.placeholder=@"Player Name";
+        f.accessibilityLabel=@"Player Name"; f.returnKeyType=UIReturnKeyDone;
+        f.autocorrectionType=UITextAutocorrectionTypeNo; f.autocapitalizationType=UITextAutocapitalizationTypeNone;
+        UIWindow* w=panel.window; f.center=CGPointMake(CGRectGetMidX(w.bounds),CGRectGetMidY(w.bounds));
+        [w addSubview:f];
+        if (!w || ![f becomeFirstResponder]) [f finish:NO];
+        else [f selectAll:nil];
+    });
+}
+bool PollNameEntry(std::string& text,bool& accepted) {
+    std::lock_guard guard(nameLock);
+    if (!nameReady) return false;
+    text=nameResult; accepted=nameAccepted; nameReady=false; return true;
+}
+void CancelNameEntry() {
+    unsigned stale;
+    { std::lock_guard guard(nameLock); stale=nameRequest++; nameReady=false; }
+    dispatch_async(dispatch_get_main_queue(), ^{ if (nameField.request==stale) { [nameField finish:NO]; nameField=nil; } });
+}
 static std::shared_ptr<const Screen> previous;
 void Present(const Screen& screen) {
     if (screen.rows.empty() || screen.row < 0 || (size_t)screen.row >= screen.rows.size()) { Hide(); return; }
@@ -433,6 +493,7 @@ void Present(const Screen& screen) {
 void Hide() {
     if (!previous) return;
     previous.reset();
+    CancelNameEntry();
     dispatch_async(dispatch_get_main_queue(), ^{
         [panel removeFromSuperview];
         panel=nil;

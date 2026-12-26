@@ -6,6 +6,8 @@ struct TVControl {
     std::vector<std::pair<int, std::string>> choices;
     int selection = 0;
     bool needsConfirmation = false;
+    int stepMedium=10, stepLarge=100;
+    bool movingClock=false;
     std::function<void(int)> apply;
     std::function<void()> action;
     std::function<void(int,TVSettings::Row&)> adjust;
@@ -255,7 +257,7 @@ void Menu::DrawTVSettings(bool opening) {
         input.capture={};
         input.draining=false;
     }
-    const bool capturing=input.poll();
+    const bool capturing=input.poll() || nav.save.naming;
     static std::vector<TVTab> pages;
     if (opening || pages.empty()) {
         nav.save.back();

@@ -45,6 +45,9 @@ struct Screen {
     bool operator==(const Screen&) const = default;
 };
 // Immutable snapshots only. The UIKit main queue must never touch game memory or CVars.
+void BeginNameEntry(const std::string& text);
+bool PollNameEntry(std::string& text, bool& accepted);
+void CancelNameEntry();
 void Present(const Screen& screen);
 void Hide();
 }

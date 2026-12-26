@@ -22,7 +22,7 @@ Session CurrentSession() {
 
 std::vector<std::string> Categories() {
     std::vector<std::string> list = { "General",       "Time & Progress", "Items & Masks", "Equipment", "Quest Status",
-                                      "Dungeon Items", "Player",          "Reg Editor",    "Flags",     "Heart Flags" };
+                                      "Dungeon Items", "Player",          "Advanced" };
     if (Loaded() && IS_RANDO) {
         list.emplace_back("Rando Items");
         list.emplace_back("Rando Checks");
@@ -391,6 +391,7 @@ struct List {
     }
     void toggle(std::string name, bool v, Write fn, std::string help = {}) {
         choose(std::move(name), v, { { 0, "Off" }, { 1, "On" } }, std::move(fn), std::move(help));
+        fields.back().toggle=true;
     }
     void action(std::string name, std::function<void()> fn, std::string help = {}) {
         choose(
@@ -447,16 +448,24 @@ struct List {
 void general(List& l) {
     auto& data = gSaveContext.save.saveInfo.playerData;
     auto& info = gSaveContext.save.saveInfo;
-    char buf[9] = {};
     l.group = "Identity";
-    l.info("Player name", getPlayerName(buf), "Choose a character below to edit the eight-character name.");
-    const std::string chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz _.";
-    Choices letters;
-    for (char ch : chars)
-        letters.emplace_back(ch, ch == ' ' ? "Space" : std::string(1, ch));
-    for (int i = 0; i < 8; ++i)
-        l.choose(fmt::format("Character {}", i + 1), buf[i], letters,
-                 [i](int ch) { gSaveContext.save.saveInfo.playerData.playerName[i] = ASCII2z(ch); });
+    // Same alphabet and padding as the original file-select keyboard.
+    static constexpr std::string_view alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz -.";
+    std::string name;
+    for (auto glyph : data.playerName) name += glyph < alphabet.size() ? alphabet[glyph] : '?';
+    name.erase(name.find_last_not_of(' ') + 1);
+    l.info("Player Name", name, "Press A to edit the whole name. Up to eight letters, numbers, spaces, hyphens, or periods.");
+    l.fields.back().rename=[](const std::string& text) {
+        if (text.size()>8 || text.find_first_not_of(' ')==std::string::npos) return;
+        uint8_t encoded[8];
+        std::fill_n(encoded,8,0x3E);
+        for(size_t i=0;i<text.size();++i) {
+            auto pos=alphabet.find(text[i]);
+            if(pos==alphabet.npos) return;
+            encoded[i]=uint8_t(pos);
+        }
+        std::copy_n(encoded,8,gSaveContext.save.saveInfo.playerData.playerName);
+    };
     l.info("Bombers’ code", fmt::format("{} {} {} {} {}", info.bomberCode[0], info.bomberCode[1], info.bomberCode[2],
                                         info.bomberCode[3], info.bomberCode[4]));
     l.boolean("Has Tatl", gSaveContext.save.hasTatl);
@@ -470,47 +479,41 @@ void general(List& l) {
     l.choose("Wallet", CUR_UPG_VALUE(UPG_WALLET), wallets, SEEditWallet);
     l.scalar("Rupees", data.rupees, 0, CUR_CAPACITY(UPG_WALLET));
     l.number("Banked Rupees", HS_GET_BANK_RUPEES(), 0, 5000, [](int n) { HS_SET_BANK_RUPEES(n); });
-    l.action("Max Rupees", [walletMax] {
-        SEEditWallet(walletMax);
-        gSaveContext.save.saveInfo.playerData.rupees = CUR_CAPACITY(UPG_WALLET);
-    });
-    l.action("Reset Rupees", [] {
-        SEEditWallet(0);
-        gSaveContext.save.saveInfo.playerData.rupees = 0;
-    });
+    l.action("Fill Wallet", [] { gSaveContext.save.saveInfo.playerData.rupees = CUR_CAPACITY(UPG_WALLET); });
+    l.action("Empty Wallet", [] { gSaveContext.save.saveInfo.playerData.rupees = 0; },
+             "Sets carried rupees to zero. Wallet capacity and bank balance stay unchanged.");
     l.group = "Health";
-    l.number("Max Hearts", data.healthCapacity / 16, 3, 20, SEEditHearts);
-    l.scalar("Health", data.health, 0, data.healthCapacity);
+    l.number("Maximum Hearts", data.healthCapacity / 16, 3, 20, SEEditHearts);
+    l.number("Current Hearts", data.health / 4, 0, data.healthCapacity / 4,
+             [](int quarters) { gSaveContext.save.saveInfo.playerData.health=quarters*4; });
+    auto& hp=l.fields.back();
+    hp.display=[](int q){ static const char* frac[]={"","¼","½","¾"};
+        return fmt::format("{}{} hearts",(q<4 && q>0)?"":std::to_string(q/4),frac[q%4]); };
+    hp.medium=4; hp.large=16;
     l.toggle("Double Defense", data.doubleDefense, [](int on) {
         gSaveContext.save.saveInfo.playerData.doubleDefense = on;
         gSaveContext.save.saveInfo.inventory.defenseHearts = on ? 20 : 0;
     });
-    for (int max : { 0, 1 })
-        l.action(max ? "Max Health" : "Reset Health", [max] {
-            auto& s = gSaveContext.save.saveInfo;
-            s.playerData.doubleDefense = max;
-            s.inventory.defenseHearts = max ? 20 : 0;
-            s.playerData.health = s.playerData.healthCapacity = (max ? 20 : 3) * 16;
-            s.inventory.questItems &= 0x0FFFFFFFu;
-        });
+    l.action("Refill Hearts", [] { auto& p=gSaveContext.save.saveInfo.playerData; p.health=p.healthCapacity; });
     l.group = "Magic";
     l.choose("Magic Level", data.magicLevel, { { 0, "None" }, { 1, "Single" }, { 2, "Double" } }, SESetMagicLevel);
     l.scalar("Magic", data.magic, 0, gSaveContext.magicCapacity);
-    l.action("Max Magic", [] {
-        SESetMagicLevel(2);
-        gSaveContext.save.saveInfo.playerData.magic = MAGIC_DOUBLE_METER;
-    });
-    l.action("Reset Magic", [] { SESetMagicLevel(0); });
+    l.action("Refill Magic", [] { gSaveContext.save.saveInfo.playerData.magic = gSaveContext.magicCapacity; });
+    l.action("Empty Magic Meter", [] { gSaveContext.save.saveInfo.playerData.magic = 0; },
+             "Empties the meter without changing its capacity.");
 }
 
 void progress(List& l) {
     l.group = "Clock";
-    l.info("Clock", fmt::format("{:02}:{:02}", int(TIME_TO_MINUTES_F(CURRENT_TIME)) / 60,
-                                int(TIME_TO_MINUTES_F(CURRENT_TIME)) % 60));
-    l.number("Time of Day (ticks)", CURRENT_TIME, 0, 65535, [](int n) { UpdateGameTime(n); });
+    // Round to the nearest in-game minute so a time set here reads back identically.
+    l.number("Time of Day", ((uint32_t(CURRENT_TIME)*1440+32768)/65536)%1440, 0, 1439,
+             [](int minute){ UpdateGameTime((minute*65536+720)/1440); });
+    auto& clock=l.fields.back();
+    clock.display=[](int m){return fmt::format("{}:{:02} {}", (m/60+11)%12+1, m%60, m<720?"AM":"PM");};
+    clock.medium=15; clock.large=60; clock.movingClock=true;
     for (int minutes : { -60, -15, 15, 60 })
         l.action(fmt::format("{:+} minutes", minutes),
-                 [minutes] { UpdateGameTime(u16(CURRENT_TIME + CLOCK_TIME(0, minutes))); });
+                 [minutes] { UpdateGameTime(u16(CURRENT_TIME + (minutes * 65536) / 1440)); });
     l.number("Day", gSaveContext.save.day, 0, 4, [](int n) {
         gSaveContext.save.day = n;
         SERefreshDay();
@@ -754,8 +757,9 @@ void dungeons(List& l) {
     }
 }
 
-void playerFields(List& l) {
+void playerFields(List& l, bool advanced) {
     auto& p = *GET_PLAYER(gPlayState);
+    if (!advanced) {
     l.group = "Transformation";
     l.choose(
         "Link’s form", GET_PLAYER_FORM,
@@ -765,6 +769,8 @@ void playerFields(List& l) {
                 SEChangeForm(GET_PLAYER(gPlayState), form);
         },
         "Resume immediately after changing form so the transformation can finish.");
+    return;
+    }
     auto real = [&](const char* label, float& n) {
         if (!std::isfinite(n) || std::fabs(n) > 2000000) {
             l.info(label, "Out of range");
@@ -1075,7 +1081,8 @@ std::vector<Field> Fields(const std::string& category) {
     else if (category == "Dungeon Items")
         dungeons(l);
     else if (category == "Player")
-        playerFields(l);
+        playerFields(l,false);
+    else if (category=="Player Diagnostics") playerFields(l,true);
     else if (category == "Reg Editor")
         registers(l);
     else if (category == "Flags")
