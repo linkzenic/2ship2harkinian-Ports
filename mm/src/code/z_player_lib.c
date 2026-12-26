@@ -2132,6 +2132,8 @@ static s32 DashboardLimb(PlayState* play, s32 limb, Gfx** dl, Vec3f* pos, Vec3s*
     return 0;
 }
 
+// The gear preview should not inherit night, fog or the last scene light.
+static Lights1 sDashboardLights = gdSPDefLights1(168, 168, 168, 116, 116, 116, 32, 52, 100);
 void Player_DrawDashboardDoll(PlayState* play, int yaw) {
     Player* p = GET_PLAYER(play);
     if (!p->skelAnime.skeleton || !p->skelAnime.jointTable || !p->actor.draw ||
@@ -2146,12 +2148,15 @@ void Player_DrawDashboardDoll(PlayState* play, int yaw) {
     Mtx* camera = GRAPH_ALLOC(ctx, sizeof(Mtx));
     u16 norm;
     guPerspective(projection, &norm, 45, 4.f/3.f, 1, 500, 1);
-    guLookAt(camera, 0, 0, 110, 0, 0, 0, 0, 1, 0);
+    // Fill more of the capture rather than magnifying a small central crop.
+    guLookAt(camera, 0, 0, p->transformation == PLAYER_FORM_HUMAN ? 82 : 110, 0, 0, 0, 0, 1, 0);
     Gfx_SetupDL25_Opa(ctx);
     gSPViewport(POLY_OPA_DISP++, vp);
     gDPSetScissor(POLY_OPA_DISP++, G_SC_NON_INTERLACE, 0, 0, 320, 240);
     gSPMatrix(POLY_OPA_DISP++, projection, G_MTX_LOAD | G_MTX_PROJECTION | G_MTX_NOPUSH);
     gSPMatrix(POLY_OPA_DISP++, camera, G_MTX_MUL | G_MTX_PROJECTION | G_MTX_NOPUSH);
+    gSPSetLights1(POLY_OPA_DISP++, sDashboardLights);
+    gSPClearGeometryMode(POLY_OPA_DISP++, G_FOG);
     Matrix_Push();
     Matrix_Translate(0, -24, 0, MTXMODE_NEW);
     Matrix_RotateYS((s16)yaw, MTXMODE_APPLY);

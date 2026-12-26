@@ -35,6 +35,9 @@
 
 #ifdef __APPLE__
 #include <SDL_scancode.h>
+#if defined(__IOS__) || defined(__TVOS__)
+void TwoShipCheckForUpdate();
+#endif
 #else
 #include <SDL2/SDL_scancode.h>
 #endif
@@ -259,6 +262,9 @@ OTRGlobals::OTRGlobals() {
     benFast3dWindow =
         std::make_shared<Fast::Fast3dWindow>(std::vector<std::shared_ptr<Ship::GuiWindow>>({ benInputEditorWindow }));
     context->InitWindow(benFast3dWindow);
+#if defined(__IOS__) || defined(__TVOS__)
+    TwoShipCheckForUpdate();
+#endif
 #if defined(__IOS__) && !defined(__TVOS__)
     // SDL initializes its iOS input backend with the window. Attach the virtual
     // touch controller afterwards so the handle survives and then make it
@@ -1440,6 +1446,9 @@ void RunCommands(Gfx* Commands, int time, int step, int denom, int count) {
         std::unordered_map<Mtx*, MtxF> mtx_replacements =
             (time == denom) ? std::unordered_map<Mtx*, MtxF>() : FrameInterpolation_Interpolate((float)time / denom);
         intp->mInterpolationT = (float)time / denom;
+#ifdef __ANDROID__
+        DualScreen_PreparePass(i == count - 1);
+#endif
         wnd->DrawAndRunGraphicsCommands(Commands, mtx_replacements);
         intp->mInterpolationIndex++;
     }

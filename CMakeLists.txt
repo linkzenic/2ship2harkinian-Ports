@@ -210,6 +210,11 @@ if(ANDROID)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/libultraship/cmake/dependencies/git-patch.cmake
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/libultraship
         COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(
+        COMMAND ${CMAKE_COMMAND} -Dpatch_file=${CMAKE_CURRENT_SOURCE_DIR}/CMake/patches/android-vulkan.patch
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/libultraship/cmake/dependencies/git-patch.cmake
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/libultraship
+        COMMAND_ERROR_IS_FATAL ANY)
     include(FetchContent)
     # Use SDL's device-specific Android haptics for its gamepad rumble API.
     FetchContent_Declare(SDL2
@@ -235,6 +240,28 @@ if(CMAKE_SYSTEM_NAME STREQUAL "tvOS" AND TARGET SDL2-static)
         list(FILTER TWO_SHIP_SDL_INTERFACE_LIBRARIES EXCLUDE REGEX "[Cc]ore[Mm]otion")
         set_property(TARGET SDL2-static PROPERTY INTERFACE_LINK_LIBRARIES "${TWO_SHIP_SDL_INTERFACE_LIBRARIES}")
     endif()
+endif()
+if(ANDROID)
+    set(renderer_dir "${CMAKE_CURRENT_SOURCE_DIR}/Android/renderer")
+    set(shaderc_archive "${TWO_SHIP_SHADERC}")
+    if(NOT shaderc_archive)
+        set(shaderc_archive "${CMAKE_BINARY_DIR}/shaderc/libs/c++_static/arm64-v8a/libshaderc.a")
+        if(NOT EXISTS "${shaderc_archive}")
+            execute_process(COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build-android-shaderc.sh"
+                            "${CMAKE_ANDROID_NDK}" "${CMAKE_BINARY_DIR}/shaderc" COMMAND_ERROR_IS_FATAL ANY)
+        endif()
+    endif()
+    if(NOT EXISTS "${shaderc_archive}")
+        message(FATAL_ERROR "Missing Android arm64 shaderc archive")
+    endif()
+    set(vk_imgui "${CMAKE_BINARY_DIR}/_deps/imgui-src/backends/imgui_impl_vulkan.cpp")
+    target_sources(ImGui PRIVATE "${vk_imgui}")
+    target_link_libraries(ImGui PRIVATE vulkan)
+    target_include_directories(libultraship PUBLIC "${renderer_dir}/include"
+        PRIVATE "${CMAKE_ANDROID_NDK}/sources/third_party/shaderc/libshaderc/include" "${CMAKE_CURRENT_SOURCE_DIR}/mm/2s2h/BenGui")
+    target_sources(libultraship PRIVATE "${renderer_dir}/src/fast/backends/gfx_vulkan.cpp")
+    target_compile_definitions(libultraship PRIVATE ENABLE_VULKAN)
+    target_link_libraries(libultraship PUBLIC vulkan "${shaderc_archive}")
 endif()
 if(INCLUDE_MPQ_SUPPORT)
     target_compile_definitions(libultraship PUBLIC INCLUDE_MPQ_SUPPORT)

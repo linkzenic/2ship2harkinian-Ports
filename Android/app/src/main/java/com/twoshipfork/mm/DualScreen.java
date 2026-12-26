@@ -3,7 +3,9 @@ package com.twoshipfork.mm;
 import android.app.Presentation;
 import android.widget.FrameLayout;
 import android.content.Context;
-import android.graphics.Bitmap;
+import android.graphics.SurfaceTexture;
+import android.view.Surface;
+import android.view.TextureView;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -29,16 +31,20 @@ final class DualScreen implements DisplayManager.DisplayListener {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private DashboardWindow window;
     private final int[] state = new int[114];
+    private final int[] lastDrawnState = new int[114];
+    private boolean hasDrawnState;
     private boolean resumed, navigating, controllerNavigation, selectingTarget, stickNeutral = true;
     private int armed = -1, cell, target, sequence = -1, dashboardSession = -1, pageIndex;
     private static final String[] TAB_NAMES = {"Map", "Items", "Masks", "Quest", "Notebook"};
-    private static final int FRAME_WIDTH = 1280, FRAME_HEIGHT = 960;
+    static native void output(Surface target, boolean readback);
+    static native void geometry(float[] rects);
     static native boolean enabled();
     static native void surface(boolean ready);
     static native void page(int selected);
     static native void bookInput(int x,int y);
     static native void songSlot(int index);
-    static native int frame(int[] pixels, int previous);
+    static native int frame();
+    static native String description(int id);
     static native void state(int[] inventory);
     static native void assign(int slot, int target, int scene, int item);
     static native boolean focused();
@@ -71,15 +77,21 @@ final class DualScreen implements DisplayManager.DisplayListener {
                 if (pageIndex >= pageCount() || (navigating && state[83] == 0)) selectPage(0, false);
                 if (!navigating && state[94] != 0) selectPage(1, true);
                 Dashboard dashboard = window.dashboard;
-                int next = frame(dashboard.pixels, sequence);
-                if (next > 0 && next != sequence) {
-                    dashboard.bitmap.setPixels(dashboard.pixels, 0, FRAME_WIDTH, 0, 0, FRAME_WIDTH, FRAME_HEIGHT);
+                dashboard.sendGeometry();
+                int next = frame();
+                boolean stateChanged = !hasDrawnState || !java.util.Arrays.equals(state, lastDrawnState);
+                if (stateChanged) {
+                    System.arraycopy(state, 0, lastDrawnState, 0, state.length);
+                    hasDrawnState = true;
                 }
+                boolean frameChanged = next != sequence;
                 sequence = next;
                 activity.setDualScreenOverlayHidden(sequence > 0 && state[83] != 0);
-                window.dashboard.invalidate();
+                if (stateChanged || frameChanged) {
+                    window.dashboard.invalidate();
+                }
             }
-            handler.postDelayed(this, window == null ? 250 : 50);
+            handler.postDelayed(this, window == null ? 250 : 33);
         }
     };
     DualScreen(MainActivity activity) {
@@ -108,10 +120,12 @@ final class DualScreen implements DisplayManager.DisplayListener {
     private void closeWindow() {
         if (window == null && !navigating) return;
         surface(false);
+        output(null,false);
         activity.setDualScreenOverlayHidden(false);
         selectPage(0,false);
         if (window != null) { DashboardWindow old = window; window = null; old.dismiss(); }
         sequence = -1;
+        hasDrawnState = false;
     }
     private int firstPage() { return 0; }
     private int pageCount() { return TAB_NAMES.length; }
@@ -273,13 +287,41 @@ final class DualScreen implements DisplayManager.DisplayListener {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
                     WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             dashboard = new Dashboard(getContext());
-            setContentView(dashboard);
+            FrameLayout content=new FrameLayout(getContext());
+            content.setBackgroundColor(Color.rgb(10,13,18));
+            TextureView video=new TextureView(getContext());
+            video.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                @Override public void onSurfaceTextureAvailable(SurfaceTexture texture,int width,int height) {
+                    texture.setDefaultBufferSize(1280,1152);
+                    Surface target=new Surface(texture);
+                    try { output(target,false); } finally { target.release(); }
+                    surface(true);
+                }
+                @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture,int width,int height) {}
+                @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
+                @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
+                    if (window==DashboardWindow.this) {
+                        surface(false);
+                        output(null,false);
+                    }
+                    return true;
+                }
+            });
+            content.addView(video);
+            content.addView(dashboard);
+            content.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)-> {
+                float fit=Math.min((r-l)/320f,(b-t)/288f);
+                video.setScaleX(320*fit/Math.max(1,r-l));
+                video.setScaleY(288*fit/Math.max(1,b-t));
+            });
+            setContentView(content);
             getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN |
                     View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
             setOnDismissListener(dialog -> {
                 if (window != this) return;
                 window = null;
                 surface(false);
+                        output(null,false);
                 activity.setDualScreenOverlayHidden(false);
                 selectPage(0,false);
                 sequence = -1;
@@ -287,14 +329,12 @@ final class DualScreen implements DisplayManager.DisplayListener {
         }
     }
     private final class Dashboard extends View {
-        private final int[] pixels = new int[FRAME_WIDTH*FRAME_HEIGHT];
-        private final Bitmap bitmap = Bitmap.createBitmap(FRAME_WIDTH,FRAME_HEIGHT,Bitmap.Config.ARGB_8888);
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private float scale, left, top;
         private final Drawable loadingIcon;
         Dashboard(Context context) {
             super(context);
-            setBackgroundColor(Color.rgb(10, 13, 18));
+            setBackgroundColor(Color.TRANSPARENT);
             loadingIcon = context.getDrawable(context.getApplicationInfo().icon);
             loadingIcon.setBounds(112,96,208,192);
             paint.setTypeface(android.graphics.Typeface.create("serif", android.graphics.Typeface.BOLD));
@@ -303,7 +343,7 @@ final class DualScreen implements DisplayManager.DisplayListener {
             scale = Math.min(w / 320f, h / 288f);
             left = (w - 320 * scale) / 2;
             top = (h - 288 * scale) / 2;
-            surface(w > 0 && h > 0);
+
         }
         private void text(Canvas canvas, String text, float x, float y, int color, float size) {
             paint.setColor(color); paint.setTextSize(size); paint.setStyle(Paint.Style.FILL);
@@ -313,13 +353,24 @@ final class DualScreen implements DisplayManager.DisplayListener {
         private final RectF pageSource = new RectF(40,80,280,240);
         private final RectF page = new RectF(32,91.333f,288,262);
         private static final float TAB_TOP = 267;
-        private final Rect sourcePixels = new Rect();
         private float pageX(float x) { return page.left + (x-pageSource.left)*page.width()/pageSource.width(); }
         private float pageY(float y) { return page.top + (y-pageSource.top)*page.height()/pageSource.height(); }
-        private void drawCapture(Canvas c, int x, int y, int right, int bottom, RectF dest) {
-            sourcePixels.set(x*4,y*4,right*4,bottom*4);
-            paint.setColor(Color.WHITE);
-            c.drawBitmap(bitmap,sourcePixels,dest,paint);
+        private final float[] rects=new float[16];
+        private final float[] sentRects=new float[16];
+        private boolean geometrySent;
+        private void sendGeometry() {
+            layoutHud();
+            putRect(0,faceSource); putRect(4,faceDest);
+            putRect(8,padSource); putRect(12,padDest);
+            if (state[1]!=7) rects[11]=0;
+            if (!geometrySent || !java.util.Arrays.equals(rects, sentRects)) {
+                System.arraycopy(rects, 0, sentRects, 0, rects.length);
+                geometrySent = true;
+                geometry(rects);
+            }
+        }
+        private void putRect(int i,RectF r) {
+            rects[i]=r.left; rects[i+1]=r.top; rects[i+2]=r.right; rects[i+3]=r.bottom;
         }
         // Match Unbound's 320x288 layout. Use the same transforms for painting,
         // selection rings and taps so the hit areas move with the artwork.
@@ -377,22 +428,12 @@ final class DualScreen implements DisplayManager.DisplayListener {
                 return;
             }
             if (pageIndex==4) {
-                canvas.drawColor(Color.BLACK);
                 if (state[97]==4) drawNotebook(canvas);
             } else {
-                canvas.drawColor(bitmap.getPixel(0,0));
                 layoutHud();
-                // Compact the meter vertically without losing the double magic upgrade.
-                drawCapture(canvas,0,0,150,21,new RectF(12,0,162,21));
-                drawCapture(canvas,0,21,150,38,new RectF(12,21,162,33));
-                drawCapture(canvas,(int)faceSource.left,(int)faceSource.top,320,(int)faceSource.bottom,faceDest);
-                if (state[1] == 7)
-                    drawCapture(canvas,8,(int)padSource.top,70,(int)padSource.bottom,padDest);
-                drawCapture(canvas,91,42,229,80,new RectF(91,page.top-38,229,page.top));
                 boolean inventory = pageIndex == 1 || pageIndex == 2;
-                if (pageIndex!=4 && state[97] == pageIndex) drawCapture(canvas,70,80,310,240,page);
                 float walletTop = page.top-16;
-                drawCapture(canvas,25,205,43,223,new RectF(page.right-35,walletTop,page.right-20.6f,walletTop+14.4f));
+
                 text(canvas,Integer.toString(state[52]),page.right-20,walletTop+11,0xffc0ed8c,10);
 
                 if (state[97]==3 && pageIndex==3) drawQuestShelf(canvas);
@@ -405,7 +446,7 @@ final class DualScreen implements DisplayManager.DisplayListener {
                     paint.setTypeface(original);
                     if (pageIndex==0) {
                         centered(canvas,"Gear",pageX(74),pageY(106),0xffffe5a8,8);
-                        centered(canvas,state[85]==0?"Map off":"Map",pageX(state[86]>=0?201:216),pageY(106),0xffffe5a8,8);
+                        centered(canvas,state[85]==0?"Map off":"Map",pageX(state[86]>=0?208:219),pageY(106),0xffffe5a8,8);
                         paint.setStyle(Paint.Style.STROKE);
                         paint.setStrokeWidth(.75f);
                         paint.setColor(0xffac925c);
@@ -488,11 +529,13 @@ final class DualScreen implements DisplayManager.DisplayListener {
             return false;
         }
         private float lastX;
-        private final RectF bookRect=new RectF(9,8,290,236);
-        private static final float THUMB=46, TRAVEL=228-THUMB;
+        private final RectF bookRect=new RectF(6,9,294,171);
+        private static final float THUMB=32, TRAVEL=162-THUMB;
         private int scrollPointer=-1, scrollPosition;
         private float grabOffset;
         private float bookStartX,bookStartY;
+        private android.text.StaticLayout details;
+        private int lastNote=-2, noteSession=-1;
         private void drawNotebook(Canvas c) {
             if ((state[98] & (1<<18))==0) {
                 centered(c,"You haven't received the notebook yet.",160,page.top+86,0xfff9e7bf,9);
@@ -501,19 +544,48 @@ final class DualScreen implements DisplayManager.DisplayListener {
             // The native page extends to y=350. The pause dialogue normally fills the rest.
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(0xffd0b677);
-            c.drawRoundRect(7,6,292,238,2,2,paint);
-            float thumbTop=8+TRAVEL*(scrollPointer<0?state[113]:scrollPosition)/16f;
+            // The live GPU layer underneath owns the page interior.
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2);
+            c.drawRoundRect(5,8,295,bookRect.bottom+1,2,2,paint);
+            paint.setStyle(Paint.Style.FILL);
+            float thumbTop=bookRect.top+TRAVEL*(scrollPointer<0?state[113]:scrollPosition)/16f;
             paint.setColor(0xff222b37);
-            c.drawRoundRect(297,8,312,236,6,6,paint);
+            c.drawRoundRect(299,bookRect.top,314,bookRect.bottom,6,6,paint);
             paint.setColor(scrollPointer<0?0xffd0b677:0xffffe7a0);
-            c.drawRoundRect(297,thumbTop,312,thumbTop+THUMB,6,6,paint);
+            c.drawRoundRect(299,thumbTop,314,thumbTop+THUMB,6,6,paint);
             paint.setColor(0xff514027);
-            for (int i=-1;i<=1;i++) c.drawRect(301,thumbTop+22+i*3,308,thumbTop+23+i*3,paint);
-            drawCapture(c,14,15,306,166,bookRect);
-            centered(c,"Drag the bar to scroll  •  Swipe left or right for events",160,262,0xffd4d9e0,7);
+            for (int i=-1;i<=1;i++) c.drawRect(303,thumbTop+15+i*3,310,thumbTop+16+i*3,paint);
+
             int id=state[112];
             String label=id<0?"—":id<20?PEOPLE[id]:id<55?EVENTS[id-20]:"";
-            centered(c,label,160,251,0xffffe7b1,10);
+            paint.setColor(0xff231f19);
+            c.drawRoundRect(6,181,314,252,5,5,paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1);
+            paint.setColor(0xffbba16a);
+            c.drawRoundRect(6,181,314,252,5,5,paint);
+            paint.setStyle(Paint.Style.FILL);
+            centered(c,label,160,197,0xffffe7b1,11);
+            if (id!=lastNote || dashboardSession!=noteSession) {
+                noteSession=dashboardSession;
+                lastNote=id;
+                String message=id<0?"No entry recorded.":description(id);
+                android.text.TextPaint body=new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
+                body.setColor(0xfff7edd6);
+                body.setTypeface(android.graphics.Typeface.create("sans-serif",android.graphics.Typeface.NORMAL));
+                for (float size=11;size>=6;size-=.5f) {
+                    body.setTextSize(size);
+                    details=android.text.StaticLayout.Builder.obtain(message,0,message.length(),body,284)
+                        .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER).setIncludePad(false).build();
+                    if (details.getHeight()<=47) break;
+                }
+            }
+            c.save();
+            c.clipRect(14,199,306,251);
+            c.translate(18,201+Math.max(0,47-details.getHeight())*.5f);
+            details.draw(c);
+            c.restore();
         }
         private void drawQuestShelf(Canvas canvas) {
             boolean boss=ownedRemains(remains);
@@ -540,9 +612,9 @@ final class DualScreen implements DisplayManager.DisplayListener {
                 scrollPointer=-1;
                 if (pageIndex==4 && scale>0 && state[97]==4 && state[83]!=0 && (state[98] & (1<<18))!=0) {
                     float x=(event.getX()-left)/scale, y=(event.getY()-top)/scale;
-                    if (x>=291 && y>=4 && y<=240) {
+                    if (x>=295 && y>=4 && y<=bookRect.bottom+4) {
                         scrollPointer=event.getPointerId(0);
-                        float offset=y-8-TRAVEL*state[113]/16f;
+                        float offset=y-bookRect.top-TRAVEL*state[113]/16f;
                         grabOffset=offset>=0 && offset<=THUMB?offset:THUMB/2;
                     }
                 }
@@ -554,7 +626,7 @@ final class DualScreen implements DisplayManager.DisplayListener {
                     return true;
                 }
                 float y=(event.getY(i)-top)/scale;
-                scrollPosition=Math.max(0,Math.min(16,Math.round((y-8-grabOffset)*16/TRAVEL)));
+                scrollPosition=Math.max(0,Math.min(16,Math.round((y-bookRect.top-grabOffset)*16/TRAVEL)));
                 bookInput(-5,scrollPosition);
                 if (action==MotionEvent.ACTION_UP || (action==MotionEvent.ACTION_POINTER_UP && event.getActionIndex()==i))
                     scrollPointer=-1;
@@ -596,7 +668,7 @@ final class DualScreen implements DisplayManager.DisplayListener {
                 if (event.getActionMasked()==MotionEvent.ACTION_DOWN) {
                     lastX=event.getX();
                     float px=(lastX-left)/scale, py=(event.getY()-top)/scale;
-                    draggingLink=px>=pageX(90) && px<pageX(155) && py>=pageY(104) && py<pageY(230);
+                    draggingLink=px>=pageX(78) && px<pageX(148) && py>=pageY(104) && py<pageY(230);
                 }
                 if (draggingLink && event.getActionMasked()==MotionEvent.ACTION_MOVE) {
                     rotate(Math.round((event.getX()-lastX)*270/scale));
@@ -617,8 +689,8 @@ final class DualScreen implements DisplayManager.DisplayListener {
                     float dx=x-bookStartX,dy=y-bookStartY;
                     if (Math.abs(dy)>14 && Math.abs(dy)>Math.abs(dx)) bookInput(-4,dy<0?1:-1);
                     else if (Math.abs(dx)>14) bookInput(-2,dx<0?1:-1);
-                    else bookInput(28+(int)((x-bookRect.left)*584/bookRect.width()),
-                                   30+(int)((y-bookRect.top)*302/bookRect.height()));
+                    else bookInput(38+(int)((x-bookRect.left)*564/bookRect.width()),
+                                   22+(int)((y-bookRect.top)*317/bookRect.height()));
                 }
                 return true;
             }

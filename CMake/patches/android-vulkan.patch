@@ -1,0 +1,287 @@
+diff --git a/include/fast/Fast3dWindow.h b/include/fast/Fast3dWindow.h
+--- a/include/fast/Fast3dWindow.h
++++ b/include/fast/Fast3dWindow.h
+@@ -23,6 +23,7 @@
+     FAST3D_DXGI_DX11 = 1,
+     FAST3D_SDL_OPENGL = 2,
+     FAST3D_SDL_METAL = 3,
++    FAST3D_SDL_VULKAN = 4,
+ };
+ 
+ class Fast3dWindow : public Ship::Window {
+diff --git a/include/fast/Fast3dGui.h b/include/fast/Fast3dGui.h
+--- a/include/fast/Fast3dGui.h
++++ b/include/fast/Fast3dGui.h
+@@ -40,6 +40,9 @@
+             SDL_Renderer* Renderer; ///< SDL_Renderer* (for Metal layer)
+         } Metal;
+         struct {
++            void* Window;
++        } Vulkan;
++        struct {
+             uint32_t Width;  ///< Framebuffer width in pixels.
+             uint32_t Height; ///< Framebuffer height in pixels.
+         } Gx2;
+diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
+--- a/src/fast/Fast3dWindow.cpp
++++ b/src/fast/Fast3dWindow.cpp
+@@ -1,4 +1,7 @@
+ #include "fast/Fast3dWindow.h"
++#ifdef ENABLE_VULKAN
++#include "fast/backends/gfx_vulkan.h"
++#endif
+ 
+ #include "ship/Context.h"
+ #include "ship/config/Config.h"
+@@ -39,6 +42,9 @@
+ #ifdef ENABLE_OPENGL
+     AddAvailableWindowBackend(WindowBackend::FAST3D_SDL_OPENGL);
+ #endif
++#ifdef ENABLE_VULKAN
++    if (Vulkan_IsSupported()) AddAvailableWindowBackend(WindowBackend::FAST3D_SDL_VULKAN);
++#endif
+ }
+ 
+ Fast3dWindow::Fast3dWindow(std::shared_ptr<Ship::Gui> gui)
+@@ -137,8 +143,26 @@
+ 
+ void Fast3dWindow::InitWindowManager() {
+     SetWindowBackend(GetSavedWindowBackend());
++#ifdef ENABLE_VULKAN
++    auto config = Ship::Context::GetRawInstance()->GetConfig();
++    if (GetWindowBackend() == WindowBackend::FAST3D_SDL_VULKAN &&
++        config->GetInt("Window.VulkanStartupPending", 0)) {
++        SetWindowBackend(WindowBackend::FAST3D_SDL_OPENGL);
++    }
++    if (GetWindowBackend()==WindowBackend::FAST3D_SDL_VULKAN &&
++        config->GetInt("Window.Backend.Id", -1) != WindowBackend::FAST3D_SDL_VULKAN)
++        SetWindowBackend(WindowBackend::FAST3D_SDL_OPENGL);
++    config->SetInt("Window.VulkanStartupPending", GetWindowBackend() == WindowBackend::FAST3D_SDL_VULKAN);
++    config->Save();
++#endif
+ 
+     switch (GetWindowBackend()) {
++#ifdef ENABLE_VULKAN
++        case WindowBackend::FAST3D_SDL_VULKAN:
++            mRenderingApi = new GfxRenderingAPIVK();
++            mWindowManagerApi = new GfxWindowBackendSDL2();
++            break;
++#endif
+ #ifdef ENABLE_DX11
+         case WindowBackend::FAST3D_DXGI_DX11:
+             mWindowManagerApi = new GfxWindowBackendDXGI();
+@@ -403,6 +427,8 @@
+             return "OpenGL";
+         case WindowBackend::FAST3D_SDL_METAL:
+             return "Metal";
++        case WindowBackend::FAST3D_SDL_VULKAN:
++            return "Vulkan";
+         default:
+             return "";
+     }
+diff --git a/src/fast/Fast3dGui.cpp b/src/fast/Fast3dGui.cpp
+--- a/src/fast/Fast3dGui.cpp
++++ b/src/fast/Fast3dGui.cpp
+@@ -30,6 +30,11 @@
+ 
+ #ifdef ENABLE_OPENGL
+ #include <imgui_impl_opengl3.h>
++#ifdef ENABLE_VULKAN
++#include <imgui_impl_vulkan.h>
++#include "fast/backends/gfx_vulkan.h"
++#include "ship/config/Config.h"
++#endif
+ #include <imgui_impl_sdl2.h>
+ #endif
+ 
+@@ -72,6 +77,7 @@
+ void Fast3dGui::HandleWindowEvents(Fast::WindowEvent event) {
+     switch (mImpl.Backend) {
+         case WindowBackend::FAST3D_SDL_OPENGL:
++        case WindowBackend::FAST3D_SDL_VULKAN:
+         case WindowBackend::FAST3D_SDL_METAL: {
+             const SDL_Event* sdlEvent = static_cast<const SDL_Event*>(event.Sdl.Event);
+ #if defined(__IOS__) && !defined(__TVOS__)
+@@ -124,6 +130,13 @@
+ 
+ void Fast3dGui::ImGuiWMInit() {
+     switch (mImpl.Backend) {
++#ifdef ENABLE_VULKAN
++        case WindowBackend::FAST3D_SDL_VULKAN: {
++            SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
++            ImGui_ImplSDL2_InitForVulkan(static_cast<SDL_Window*>(mImpl.Vulkan.Window));
++            break;
++        }
++#endif
+         case WindowBackend::FAST3D_SDL_OPENGL:
+             SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
+             if (Ship::Context::GetRawInstance()->GetConsoleVariables()->GetInteger(CVAR_ALLOW_BACKGROUND_INPUTS, 1)) {
+@@ -155,6 +168,12 @@
+ 
+ void Fast3dGui::ImGuiWMShutdown() {
+     switch (mImpl.Backend) {
++#ifdef ENABLE_VULKAN
++        case WindowBackend::FAST3D_SDL_VULKAN: {
++            ImGui_ImplSDL2_Shutdown();
++            break;
++        }
++#endif
+ #ifdef ENABLE_OPENGL
+         case WindowBackend::FAST3D_SDL_OPENGL:
+             ImGui_ImplSDL2_Shutdown();
+@@ -179,6 +198,20 @@
+     auto window = Ship::Context::GetRawInstance()->GetWindow();
+     mInterpreter = std::dynamic_pointer_cast<Fast3dWindow>(window)->GetInterpreterWeak();
+     switch (mImpl.Backend) {
++#ifdef ENABLE_VULKAN
++        case WindowBackend::FAST3D_SDL_VULKAN: {
++            auto* api = static_cast<GfxRenderingAPIVK*>(mInterpreter.lock()->GetCurrentRenderingAPI());
++            if (!api->VulkanInit(static_cast<SDL_Window*>(mImpl.Vulkan.Window))) {
++                auto config = Ship::Context::GetRawInstance()->GetConfig();
++                config->SetInt("Window.Backend.Id", WindowBackend::FAST3D_SDL_OPENGL);
++                config->SetString("Window.Backend.Name", "OpenGL");
++                config->SetInt("Window.VulkanStartupPending", 0);
++                config->Save();
++                throw std::runtime_error("Vulkan initialization failed; restart to use OpenGL ES");
++            }
++            break;
++        }
++#endif
+ #ifdef ENABLE_OPENGL
+         case WindowBackend::FAST3D_SDL_OPENGL:
+ #ifdef __APPLE__
+@@ -212,6 +245,13 @@
+ 
+ void Fast3dGui::ImGuiBackendShutdown() {
+     switch (mImpl.Backend) {
++#ifdef ENABLE_VULKAN
++        case WindowBackend::FAST3D_SDL_VULKAN: {
++            auto* api = static_cast<GfxRenderingAPIVK*>(mInterpreter.lock()->GetCurrentRenderingAPI());
++            api->ShutdownImGui();
++            break;
++        }
++#endif
+ #ifdef ENABLE_OPENGL
+         case WindowBackend::FAST3D_SDL_OPENGL:
+             ImGui_ImplOpenGL3_Shutdown();
+@@ -234,6 +274,13 @@
+ 
+ void Fast3dGui::ImGuiBackendNewFrame() {
+     switch (mImpl.Backend) {
++#ifdef ENABLE_VULKAN
++        case WindowBackend::FAST3D_SDL_VULKAN: {
++            auto* api = static_cast<GfxRenderingAPIVK*>(mInterpreter.lock()->GetCurrentRenderingAPI());
++            api->NewFrame();
++            break;
++        }
++#endif
+ #ifdef ENABLE_OPENGL
+         case WindowBackend::FAST3D_SDL_OPENGL:
+             ImGui_ImplOpenGL3_NewFrame();
+@@ -261,6 +308,7 @@
+ void Fast3dGui::ImGuiWMNewFrame() {
+     switch (mImpl.Backend) {
+         case WindowBackend::FAST3D_SDL_OPENGL:
++        case WindowBackend::FAST3D_SDL_VULKAN:
+         case WindowBackend::FAST3D_SDL_METAL:
+             ImGui_ImplSDL2_NewFrame();
+ #if defined(__IOS__)
+@@ -285,7 +333,8 @@
+ // Bind ImGui's SDL2 gamepad backend to the controller(s) the
+ // ControlDeck has already opened
+ void Fast3dGui::RefreshImGuiGamepads() {
+-    if (mImpl.Backend != WindowBackend::FAST3D_SDL_OPENGL && mImpl.Backend != WindowBackend::FAST3D_SDL_METAL) {
++    if (mImpl.Backend != WindowBackend::FAST3D_SDL_OPENGL && mImpl.Backend != WindowBackend::FAST3D_SDL_METAL &&
++        mImpl.Backend != WindowBackend::FAST3D_SDL_VULKAN) {
+         return;
+     }
+ 
+@@ -294,6 +343,13 @@
+ 
+ void Fast3dGui::ImGuiRenderDrawData(ImDrawData* data) {
+     switch (mImpl.Backend) {
++#ifdef ENABLE_VULKAN
++        case WindowBackend::FAST3D_SDL_VULKAN: {
++            auto* api = static_cast<GfxRenderingAPIVK*>(mInterpreter.lock()->GetCurrentRenderingAPI());
++            api->RenderDrawData(data);
++            break;
++        }
++#endif
+ #ifdef ENABLE_OPENGL
+         case WindowBackend::FAST3D_SDL_OPENGL:
+             ImGui_ImplOpenGL3_RenderDrawData(data);
+diff --git a/src/fast/backends/gfx_sdl2.cpp b/src/fast/backends/gfx_sdl2.cpp
+--- a/src/fast/backends/gfx_sdl2.cpp
++++ b/src/fast/backends/gfx_sdl2.cpp
+@@ -1,5 +1,8 @@
+ #if defined(ENABLE_OPENGL) || defined(__APPLE__)
+ 
++#ifdef ENABLE_VULKAN
++#include <SDL2/SDL_vulkan.h>
++#endif
+ #include <stdio.h>
+ 
+ #include "fast/Fast3dWindow.h"
+@@ -331,17 +334,22 @@
+ 
+     SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
+ 
+-#if defined(__APPLE__)
+-    bool use_opengl = strcmp(gfxApiName, "OpenGL") == 0;
++#ifdef ENABLE_VULKAN
++    const bool use_vulkan = strcmp(gfxApiName, "Vulkan") == 0;
+ #else
+-    constexpr bool use_opengl = true;
++    constexpr bool use_vulkan = false;
+ #endif
++#if defined(__APPLE__)
++    bool use_opengl = !use_vulkan && strcmp(gfxApiName, "OpenGL") == 0;
++#else
++    bool use_opengl = !use_vulkan;
++#endif
+ 
+     if (use_opengl) {
+         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+         SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+-    } else {
++    } else if (!use_vulkan) {
+         SDL_SetHint(SDL_HINT_RENDER_DRIVER, "metal");
+     }
+ 
+@@ -382,6 +390,8 @@
+ 
+     if (use_opengl) {
+         flags = flags | SDL_WINDOW_OPENGL;
++    } else if (use_vulkan) {
++        flags = flags | SDL_WINDOW_VULKAN;
+     } else {
+         flags = flags | SDL_WINDOW_METAL;
+     }
+@@ -419,6 +429,13 @@
+ 
+         window_impl.Opengl = { mWnd, mCtx };
+         window_impl.Backend = WindowBackend::FAST3D_SDL_OPENGL;
++#ifdef ENABLE_VULKAN
++    } else if (use_vulkan) {
++        if (startFullScreen) SetFullscreenImpl(true, false);
++        SDL_Vulkan_GetDrawableSize(mWnd, &mWindowWidth, &mWindowHeight);
++        window_impl.Vulkan = { mWnd };
++        window_impl.Backend = WindowBackend::FAST3D_SDL_VULKAN;
++#endif
+     } else {
+         uint32_t flags = SDL_RENDERER_ACCELERATED;
+         if (mVsyncEnabled) {
+@@ -739,6 +756,12 @@
+ }
+ 
+ void GfxWindowBackendSDL2::SwapBuffersBegin() {
++#ifdef ENABLE_VULKAN
++    if (SDL_GetWindowFlags(mWnd) & SDL_WINDOW_VULKAN) {
++        SyncFramerateWithTime();
++        return;
++    }
++#endif
+     bool nextVsyncEnabled = Ship::Context::GetRawInstance()->GetConsoleVariables()->GetInteger(CVAR_VSYNC_ENABLED, 1);
+ 
+     if (mVsyncEnabled != nextVsyncEnabled) {

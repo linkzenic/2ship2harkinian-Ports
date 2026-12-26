@@ -107,6 +107,7 @@ if(CMAKE_SYSTEM_NAME MATCHES "iOS|tvOS")
         ios/TwoShipSaveBridgeSync.mm
         ios/TwoShipICloudSync.mm
         ios/TwoShipCloudFiles.mm
+        ios/TwoShipUpdate.mm
         ios/Assets.xcassets
     )
     if(TWO_SHIP_APPLE_TARGET STREQUAL "tvos")
@@ -225,6 +226,9 @@ elseif (NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
     add_executable(${PROJECT_NAME} ${ALL_FILES})
 else()
     add_library(${PROJECT_NAME} SHARED ${ALL_FILES})
+    if(ANDROID)
+        target_link_libraries(${PROJECT_NAME} PRIVATE EGL GLESv3 android)
+    endif()
 endif()
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
@@ -246,6 +250,11 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         OUTPUT_NAME "2s2h-macos"
     )
 elseif(CMAKE_SYSTEM_NAME MATCHES "iOS|tvOS")
+    set(release_properties "${CMAKE_CURRENT_SOURCE_DIR}/../ports-release.properties")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${release_properties}")
+    file(STRINGS "${release_properties}" port_revision REGEX "^PORTS_REVISION=[0-9]+$")
+    string(REPLACE "PORTS_REVISION=" "" port_revision "${port_revision}")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE TWO_SHIP_PORT_REVISION=${port_revision})
     if(TWO_SHIP_APPLE_TARGET STREQUAL "tvos")
         set(TWO_SHIP_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/ios/Info-tvOS.plist.in")
         set(TWO_SHIP_DEVICE_FAMILY "3")

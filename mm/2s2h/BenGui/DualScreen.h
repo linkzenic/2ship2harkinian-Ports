@@ -11,6 +11,7 @@ int DualScreen_Paused(void);
 int DualScreen_HudTarget(void);
 void DualScreen_DrawHud(struct PlayState* play);
 void DualScreen_Publish(void);
+void DualScreen_PreparePass(int finalPass);
 void DualScreen_ResetSession(void);
 int DualScreen_HideTop(void);
 int DualScreen_BlockInput(int neutral);

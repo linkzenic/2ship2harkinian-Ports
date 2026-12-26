@@ -1389,6 +1389,19 @@ void MapDisp_DrawMinimap(PlayState* play, s32 playerInitX, s32 playerInitZ, s32 
     if ((sMapDisp.mapDataScene != NULL) && ((s32)pauseCtx->state <= PAUSE_STATE_OPENING_2) && !R_MINIMAP_DISABLED &&
         (play->interfaceCtx.minimapAlpha != 0)) {
         if (!MapDisp_IsLocationMinimapBlocked(play) && (sSceneNumRooms != 0)) {
+#ifdef __ANDROID__
+            // This layer is cropped by alpha on the lower display. Start at the
+            // center of its own target, not at the top screen's edited HUD edge.
+            extern int DualScreen_HudTarget(void);
+            const s32 savedX = sMapDisp.minimapCurX;
+            const s32 savedY = sMapDisp.minimapCurY;
+            if (DualScreen_HudTarget() && sMapDisp.curRoom >= 0 && sMapDisp.curRoom < sSceneNumRooms) {
+                s32 w, h;
+                MapDisp_GetMapTexDim(&sMapDisp.mapDataScene->rooms[sMapDisp.curRoom], &w, &h);
+                sMapDisp.minimapCurX = (SCREEN_WIDTH - w) / 2;
+                sMapDisp.minimapCurY = (SCREEN_HEIGHT - h) / 2;
+            }
+#endif
             if (MapDisp_CanDisplayMinimap(play)) {
                 MapDisp_DrawMinimapRoom(play, sMapDisp.minimapCurTex, sMapDisp.minimapCurX, sMapDisp.minimapCurY,
                                         sMapDisp.curRoom, 1.0f - (sMapDisp.swapAnimTimer * 0.05f));
@@ -1407,6 +1420,10 @@ void MapDisp_DrawMinimap(PlayState* play, s32 playerInitX, s32 playerInitZ, s32 
                 }
                 MapDisp_Minimap_DrawActors(play);
             }
+#ifdef __ANDROID__
+            sMapDisp.minimapCurX = savedX;
+            sMapDisp.minimapCurY = savedY;
+#endif
         }
     }
 

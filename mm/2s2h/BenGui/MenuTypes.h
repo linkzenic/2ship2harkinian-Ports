@@ -297,6 +297,9 @@ static const std::unordered_map<Ship::AudioBackend, const char*> audioBackendsMa
 static const std::unordered_map<int32_t, const char*> windowBackendsMap = {
     { Fast::WindowBackend::FAST3D_DXGI_DX11, "DirectX" },
     { Fast::WindowBackend::FAST3D_SDL_OPENGL, "OpenGL" },
+#ifdef __ANDROID__
+    { Fast::WindowBackend::FAST3D_SDL_VULKAN, "Vulkan (Experimental)" },
+#endif
     { Fast::WindowBackend::FAST3D_SDL_METAL, "Metal" },
 };
 

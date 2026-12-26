@@ -78,6 +78,18 @@ public class MainActivity extends SDLActivity{
     private AlertDialog setupProgressDialog;
     private boolean supportFilesNeedRefresh;
     private boolean recoverWithoutMods;
+    private final AppUpdate updates = new AppUpdate(this);
+
+    private void setupComplete() {
+        setupLatch.countDown();
+        runOnUiThread(updates::check);
+    }
+
+    @Override
+    protected void onDestroy() {
+        updates.close();
+        super.onDestroy();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -121,6 +133,7 @@ public class MainActivity extends SDLActivity{
     @Override
     protected void onResume() {
         super.onResume();
+        updates.resume();
         if (dualScreen == null) dualScreen = new DualScreen(this);
         dualScreen.resume();
         if (integrated != null) integrated.resume();
@@ -132,6 +145,7 @@ public class MainActivity extends SDLActivity{
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             applyImmersiveFullscreen();
+            updates.showPending();
         }
     }
 
@@ -690,7 +704,7 @@ public class MainActivity extends SDLActivity{
                     .show();
         } else {
             // No setup needed, still need to count down
-            setupLatch.countDown();
+            setupComplete();
         }
     }
 
@@ -782,7 +796,7 @@ public class MainActivity extends SDLActivity{
 
         dismissSetupProgressDialog();
         supportFilesNeedRefresh = false;
-        setupLatch.countDown();
+        setupComplete();
     }
 
     private void replaceSupportArchive(File replacement, File target) throws IOException {
@@ -1100,7 +1114,7 @@ public class MainActivity extends SDLActivity{
         }
         return super.dispatchKeyEvent(event);
     }
-    @Override protected void onPause() { if (dualScreen != null) dualScreen.pause(); if (integrated != null) integrated.suspend(); super.onPause(); }
+    @Override protected void onPause() { updates.pause(); if (dualScreen != null) dualScreen.pause(); if (integrated != null) integrated.suspend(); super.onPause(); }
     @Override public void onBackPressed() { if (integrated == null || !integrated.cancelEditing()) super.onBackPressed(); }
     private Button button1, button2, button3, button4;
     private Button buttonA, buttonB, buttonX, buttonY;

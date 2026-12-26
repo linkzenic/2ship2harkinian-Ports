@@ -1,4 +1,5 @@
 #include "DualScreen.h"
+#include "DashboardRenderer.h"
 #ifdef __ANDROID__
 #include "2s2h/BenPort.h"
 #include "ship/Context.h"
@@ -21,6 +22,8 @@
 #include <algorithm>
 extern "C" {
 #include "global.h"
+#include "message_data_static.h"
+extern u16 sBombersNotebookTextIds[];
 #include "z64ocarina.h"
 #include "z64bombers_notebook.h"
 Gfx* BombersNotebook_DrawDashboard(BombersNotebook*, Gfx*);
@@ -40,11 +43,12 @@ int MapDisp_DashboardDraw(PlayState*, int);
 
 namespace Fast {
 void SetAlphaCaptureTarget(int slot, int id);
-bool ReadAlphaCapture(int slot, int width, int height, uint8_t* pixels);
+bool QueueDashboard(GfxRenderingAPI*, DashboardRenderer::Frame&);
+void SetDashboardTarget(GfxRenderingAPI*, int, int);
 }
 namespace {
 constexpr int Width = 320, Height = 240;
-constexpr int Scale = 4;
+constexpr int Scale = DashboardRenderer::Scale;
 std::atomic<bool> enabled{false}, surface{false};
 std::atomic<bool> focusRequested{false}, focused{false};
 std::atomic<int> page{0}, floorRequest{-1};
@@ -62,18 +66,52 @@ BombersNotebook dashboardBook{};
 static Gfx bookLists[2][8192];
 static unsigned bookBufferIndex;
 int bookX=-1, bookY=-1, bookFramebuffer=-1;
-std::array<jint, Width * Height * Scale * Scale> pixels{};
-std::array<uint16_t, Width * Height * Scale * Scale> raw{};
 int framebuffer = -1, mapFramebuffer = -1, dollFramebuffer = -1, clockFramebuffer = -1, sequence = 0;
+// Reserve one command before each secondary-only range. Earlier interpolation
+// passes branch over the range, leaving the mirrored clock call on the main display intact.
+struct CaptureRange { Gfx* first = nullptr; Gfx* end = nullptr; };
+CaptureRange dashboardRange, clockRange;
 bool clockCaptured = false, pending = false, hudTarget = false;
 int capturedPage = 0, renderedPage = 0;
 bool drawMap = false, drawDoll = false, dungeonMap = false;
-std::array<uint8_t, Width * Height * Scale * Scale * 4> mapRaw{};
 
 auto Interpreter() {
     auto window = std::dynamic_pointer_cast<Fast::Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow());
     return window ? window->GetInterpreterWeak().lock() : nullptr;
 }
+}
+
+
+// Read the same descriptions as the pause Notebook without opening a dialogue
+// or changing the message state of the running game.
+static int descriptionSlot=-1;
+static std::string description;
+static void NotebookDescription(PlayState* play,int id) {
+    if (descriptionSlot==id) return;
+    descriptionSlot=id;
+    description.clear();
+    if (id<0 || id>=BOMBERS_NOTEBOOK_EVENT_MAX || !play->msgCtx.messageTableNES) return;
+    const u16 textId=sBombersNotebookTextIds[id];
+    auto* message=play->msgCtx.messageTableNES;
+    while (message->textId!=0xffff && message->textId!=textId) ++message;
+    if (message->textId==0xffff || !message->segment || message->msgSize<=11) return;
+    // Skip the MM textbox header, colors and timing codes. Android wraps the
+    // text to the pane width rather than the original dialogue line length.
+    const auto* data=reinterpret_cast<const uint8_t*>(message->segment);
+    for (size_t i=11;i<message->msgSize;++i) {
+        uint8_t ch=data[i];
+        if (ch==0xbf) break;
+        if (ch==0x10 || ch==0x11 || ch==0x12 || ch==0x20) {
+            if (!description.empty() && description.back()!=' ') description+=' ';
+        } else if (ch==0x16) {
+            static constexpr char alphabet[]="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz -.";
+            for (auto code:gSaveContext.save.saveInfo.playerData.playerName)
+                if (code<sizeof(alphabet)-1) description+=alphabet[code];
+            while (!description.empty() && description.back()==' ') description.pop_back();
+        } else if (ch==0x14) ++i;
+        else if (ch==0x1b || ch==0x1c || ch==0x1d || ch==0x1e || ch==0x1f) i+=2;
+        else if (ch>0x20 && ch<0x7f) description+=static_cast<char>(ch);
+    }
 }
 
 extern "C" void DualScreen_Update(PlayState* play) {
@@ -108,6 +146,7 @@ extern "C" void DualScreen_Update(PlayState* play) {
     if (page == 4 && safe && CHECK_QUEST_ITEM(QUEST_BOMBERS_NOTEBOOK)) {
         inventory[112]=BombersNotebook_NavigateDashboard(&dashboardBook,bookX,bookY);
         inventory[113]=dashboardBook.cursorPage;
+        NotebookDescription(play,inventory[112]);
     } else inventory[112]=-1;
     bookX=bookY=-1;
     if (page == 3 || page == 4) {
@@ -199,6 +238,7 @@ extern "C" void DualScreen_ResetSession() {
     BombersNotebook_Init(&dashboardBook);
     bookX=bookY=-1;
     page = 0;
+    descriptionSlot=-1;
     dollYaw = 0;
     songCursor = -1;
     std::lock_guard guard(lock);
@@ -223,6 +263,8 @@ extern "C" void DualScreen_DrawClock(PlayState* play) {
     }
     Gfx* branch;
     OPEN_DISPS(play->state.gfxCtx);
+    clockRange.first = OVERLAY_DISP++;
+    gSPNoOp(clockRange.first);
     gsSPSetFB(OVERLAY_DISP++, clockFramebuffer);
     branch = OVERLAY_DISP++;
     CLOSE_DISPS(play->state.gfxCtx);
@@ -237,6 +279,7 @@ extern "C" void DualScreen_DrawClock(PlayState* play) {
         Graph_BranchDlist(branch, OVERLAY_DISP);
         gSPDisplayList(OVERLAY_DISP++, branch + 1);
         gsSPResetFB(OVERLAY_DISP++);
+        clockRange.end=OVERLAY_DISP;
         CLOSE_DISPS(play->state.gfxCtx);
     }
     hudTarget = false;
@@ -246,7 +289,7 @@ extern "C" void DualScreen_DrawClock(PlayState* play) {
         gSPDisplayList(OVERLAY_DISP++, branch + 1);
         CLOSE_DISPS(play->state.gfxCtx);
     }
-    clockCaptured = true;
+    clockCaptured = pending;
 }
 
 // The native pause menu uses a centered coordinate system. Draw its learned
@@ -316,17 +359,20 @@ extern "C" void DualScreen_Draw(PlayState* play) {
     static auto nextCapture = std::chrono::steady_clock::time_point{};
     const auto now = std::chrono::steady_clock::now();
     if (now < nextCapture && page == capturedPage && ready) { pending = false; return; }
-    nextCapture = now + std::chrono::milliseconds(49);
+    nextCapture = now + std::chrono::milliseconds(66);
     auto renderer = Interpreter();
     if (!renderer) return;
     if (framebuffer < 0) {
         framebuffer = renderer->CreateFixedScaledFrameBuffer(Width*Scale, Height*Scale, Width, Height);
-        mapFramebuffer = renderer->CreateFixedScaledFrameBuffer(Width*Scale, Height*Scale, Width, Height);
+        mapFramebuffer = renderer->CreateFixedScaledFrameBuffer(Width*2, Height*2, Width, Height);
         clockFramebuffer = renderer->CreateFixedScaledFrameBuffer(Width*2, Height*2, Width, Height);
         dollFramebuffer = renderer->CreateFixedScaledFrameBuffer(Width*2, Height*2, Width, Height);
-        Fast::SetAlphaCaptureTarget(2, dollFramebuffer);
-        Fast::SetAlphaCaptureTarget(0, mapFramebuffer);
-        Fast::SetAlphaCaptureTarget(1, clockFramebuffer);
+        auto api = renderer->GetCurrentRenderingAPI();
+        const int targets[] = { mapFramebuffer, clockFramebuffer, dollFramebuffer };
+        for (int i = 0; i < 3; ++i) {
+            if (std::string_view(api->GetName()) == "Vulkan") Fast::SetDashboardTarget(api, i, targets[i]);
+            else Fast::SetAlphaCaptureTarget(i, targets[i]);
+        }
     }
     hudTarget = true;
     const int selected = page.load();
@@ -335,6 +381,12 @@ extern "C" void DualScreen_Draw(PlayState* play) {
     drawMap = selected == 0 && CVarGetInteger("gSettings.DualScreen.LiveMap", 1);
     drawDoll = selected == 0 && GET_PLAYER(play) && inventory[83];
     dungeonMap = drawMap && inventory[86] >= 0;
+    {
+        OPEN_DISPS(play->state.gfxCtx);
+        dashboardRange.first=OVERLAY_DISP++;
+        gSPNoOp(dashboardRange.first);
+        CLOSE_DISPS(play->state.gfxCtx);
+    }
     if (drawMap) {
         OPEN_DISPS(play->state.gfxCtx);
         gsSPSetFB(OVERLAY_DISP++, mapFramebuffer);
@@ -425,6 +477,7 @@ extern "C" void DualScreen_Draw(PlayState* play) {
     {
         OPEN_DISPS(play->state.gfxCtx);
         gsSPResetFB(OVERLAY_DISP++);
+        dashboardRange.end=OVERLAY_DISP;
         CLOSE_DISPS(play->state.gfxCtx);
     }
     hudTarget = false;
@@ -434,11 +487,11 @@ extern "C" void DualScreen_Draw(PlayState* play) {
 
 // Decode the pause frame outside the pause overlay's display lists. HD packs can
 // retain the IA8 texture ID while supplying raw RGBA pixels at a larger size.
-static void DashboardPaper(int selected) {
+static const uint16_t* DashboardPaper(int selected, int& key) {
     constexpr int width = 240 * Scale, height = 160 * Scale;
     static std::array<uint16_t, width * height> sheet{};
     static int last = -1;
-    const int key = selected + (Ship::Context::GetRawInstance()->GetResourceManager()->IsAltAssetsEnabled() ? 4 : 0);
+    key = selected + (Ship::Context::GetRawInstance()->GetResourceManager()->IsAltAssetsEnabled() ? 4 : 0);
     if (key != last) {
         auto* tiles = selected == 3 ? sQuestPageBgTextures :
                       selected == 2 ? sMaskPageBgTextures : sItemPageBgTextures;
@@ -508,99 +561,50 @@ static void DashboardPaper(int selected) {
         }
         last = key;
     }
-    const auto clear = raw[0];
-    for (int y = 0; y < height; ++y) {
-        auto* dst = raw.data()+(y+80*Scale)*Width*Scale+70*Scale;
-        const auto* row = sheet.data()+y*width;
-        for (int x=0; x<width; ++x) if (dst[x]==clear) dst[x]=row[x];
+    return sheet.data();
+}
+
+extern "C" void DualScreen_PreparePass(int finalPass) {
+    for (auto* range : { &dashboardRange, &clockRange }) {
+        if (!range->first || !range->end) continue;
+        if (finalPass && pending) {
+            gSPNoOp(range->first);
+        } else {
+            gSPBranchList(range->first,range->end);
+        }
+        if (finalPass) *range={};
     }
 }
 
 extern "C" void DualScreen_Publish() {
+    if (!enabled || !surface) {
+        DashboardRenderer::Reset();
+        return;
+    }
     if (!pending) return;
-    pending = false;
-    if (!surface || !enabled) return;
-    auto renderer = Interpreter();
+    pending=false;
+    auto renderer=Interpreter();
     if (!renderer) return;
-    renderer->GetCurrentRenderingAPI()->ReadFramebufferToCPU(framebuffer, Width*Scale, Height*Scale, raw.data());
-    if (capturedPage != 4) DashboardPaper(capturedPage);
-    // Composite the live map and the player independently; a missing map must not hide Link.
-    for (int layer=0; layer<2; ++layer) {
-        const bool doll = layer == 1;
-        if (doll ? !drawDoll : !drawMap) continue;
-        const int resolution = doll ? 2 : Scale;
-        const int w=Width*resolution, h=Height*resolution;
-        if (!Fast::ReadAlphaCapture(doll ? 2 : 0, w, h, mapRaw.data())) continue;
-
-        int l=w, t=h, r=0, b=0;
-        for (int y=0; y<h; ++y) for(int x=0; x<w; ++x) if (mapRaw[(y*w+x)*4+3] > 8) {
-            l=std::min(l,x); t=std::min(t,y); r=std::max(r,x+1); b=std::max(b,y+1);
-        }
-        if (r>l && b>t) {
-            const bool dungeon = !doll && dungeonMap;
-            const int centerX = doll ? 152 : dungeon ? 231 : 246;
-            const float fit = std::min((doll ? 60.f : dungeon ? 78.f : 108.f)*Scale/(r-l),
-                                       (doll ? 106.f : 116.f)*Scale/(b-t));
-            const int dw = (r-l)*fit, dh=(b-t)*fit;
-            for(int y=0;y<dh;++y) for(int x=0;x<dw;++x) {
-                const auto* src = &mapRaw[((t+y*(b-t)/dh)*w+l+x*(r-l)/dw)*4];
-                if (!src[3]) continue;
-                auto& dst = raw[((doll ? 169 : 166)*Scale-dh/2+y)*Width*Scale+centerX*Scale-dw/2+x];
-                auto blend = [&](int c, int shift) {
-                    int base = ((dst >> shift) & 31) * 255 / 31;
-                    return std::min(255, src[c] + (255-src[3])*base/255) >> 3;
-                };
-                dst = (blend(0,11)<<11) | (blend(1,6)<<6) | (blend(2,1)<<1) | 1;
-            }
-        }
+    auto api=renderer->GetCurrentRenderingAPI();
+    DashboardRenderer::Frame frame{};
+    const bool vk = std::string_view(api->GetName()) == "Vulkan";
+    auto texture=[&](int id) { if (vk) return static_cast<unsigned>(id); return static_cast<unsigned>(reinterpret_cast<uintptr_t>(api->GetFramebufferTextureId(id))); };
+    frame.page=renderedPage;
+    frame.dungeon=dungeonMap;
+    if (renderedPage==4 && bookFramebuffer>=0) {
+        frame.textures[DashboardRenderer::Frame::Book]=texture(bookFramebuffer);
+    } else {
+        frame.textures[DashboardRenderer::Frame::Hud]=texture(framebuffer);
+        if (drawMap) frame.textures[DashboardRenderer::Frame::Map]=texture(mapFramebuffer);
+        if (drawDoll) frame.textures[DashboardRenderer::Frame::Doll]=texture(dollFramebuffer);
+        if (clockCaptured) frame.textures[DashboardRenderer::Frame::Clock]=texture(clockFramebuffer);
+        frame.paper=DashboardPaper(renderedPage,frame.paperKey);
     }
-    // Use the empty strip above the page. Fit the visible artwork, not the full 320x240 view.
-    // Pack the status rows above the clock strip. The double-length magic bar
-    // extends past x=91, so sampling the clock from the original HUD repeats its tip.
-    constexpr int stride = Width * Scale;
-    for (int y=0; y<38*Scale; ++y)
-        std::copy_n(raw.data()+(y+16*Scale)*stride,150*Scale,raw.data()+y*stride);
-    for (int y=42*Scale; y<80*Scale; ++y)
-        std::fill_n(raw.data()+y*stride+91*Scale,138*Scale,raw[0]);
-    if (clockCaptured && Fast::ReadAlphaCapture(1, Width*2, Height*2, mapRaw.data())) {
-        constexpr int w = Width*2, h = Height*2;
-        int l=w, t=h, r=0, b=0;
-        for (int y=0;y<h;++y) for (int x=0;x<w;++x) if (mapRaw[4*(y*w+x)+3]>8) {
-            l=std::min(l,x); t=std::min(t,y); r=std::max(r,x+1); b=std::max(b,y+1);
-        }
-        if (r>l && b>t) {
-            const float fit = std::min(137.f*Scale/(r-l), 38.f*Scale/(b-t));
-            const int dw=(r-l)*fit, dh=(b-t)*fit;
-            for (int y=0;y<dh;++y) for (int x=0;x<dw;++x) {
-                const auto* src=&mapRaw[4*((t+y*(b-t)/dh)*w+l+x*(r-l)/dw)];
-                if (!src[3]) continue;
-                // The lower display aligns this strip's bottom edge with the page border.
-                auto& dst=raw[(80*Scale-dh+y)*Width*Scale+160*Scale-dw/2+x];
-                auto component=[&](int c) { return std::min(255,src[c]+(255-src[3])*16/255)>>3; };
-                dst=(component(0)<<11)|(component(1)<<6)|(component(2)<<1)|1;
-            }
-        }
+    {
+        std::lock_guard guard(lock);
+        frame.session=inventory[95];
     }
-    std::lock_guard guard(lock);
-    // Read the native page after HUD composition so neither capture overwrites the other.
-    if (capturedPage==4 && bookFramebuffer>=0)
-        renderer->GetCurrentRenderingAPI()->ReadFramebufferToCPU(bookFramebuffer,Width*Scale,Height*Scale,raw.data());
-    for (size_t i = 0; i < pixels.size(); ++i) {
-        uint16_t p = raw[i];
-        pixels[i] = 0xff000000u | (((p >> 11) & 31) * 255 / 31 << 16) |
-                    (((p >> 6) & 31) * 255 / 31 << 8) | (((p >> 1) & 31) * 255 / 31);
-    }
-    // The scaled face buttons extend into the clock's destination. Only overlay
-    // the clock artwork, never the unused background of its capture rectangle.
-    for (int y=42*Scale; y<80*Scale; ++y) {
-        for (int x=91*Scale; x<229*Scale; ++x) {
-            const int index=y*stride+x;
-            if (capturedPage!=4 && raw[index]==raw[0]) pixels[index]=0;
-        }
-    }
-    inventory[97] = renderedPage;
-    ++sequence;
-    ready = true;
+    if (!vk || Fast::QueueDashboard(api, frame)) DashboardRenderer::Submit(frame);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_com_twoshipfork_mm_DualScreen_enabled(JNIEnv*, jclass) {
@@ -641,12 +645,18 @@ extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_songSlot(JN
 extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_page(JNIEnv*, jclass, jint selected) {
     if (selected >= 0 && selected < 5) page = selected;
 }
-extern "C" JNIEXPORT jint JNICALL Java_com_twoshipfork_mm_DualScreen_frame(JNIEnv* env, jclass, jintArray array,
-                                                                         jint previous) {
+extern "C" JNIEXPORT jstring JNICALL Java_com_twoshipfork_mm_DualScreen_description(JNIEnv* env,jclass,jint id) {
     std::lock_guard guard(lock);
-    if (sequence && sequence != previous && env->GetArrayLength(array) == pixels.size())
-        env->SetIntArrayRegion(array, 0, pixels.size(), pixels.data());
-    return sequence;
+    return env->NewStringUTF(id>=0 && descriptionSlot==id ? description.c_str() : "");
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_twoshipfork_mm_DualScreen_frame(JNIEnv*, jclass) {
+    int selected, session;
+    int result=DashboardRenderer::Latest(selected,session);
+    std::lock_guard guard(lock);
+    if (!result || session!=inventory[95]) return 0;
+    inventory[97]=selected;
+    ready=true;
+    return result;
 }
 
 void DrawDualScreenOptions() {
