@@ -20,6 +20,7 @@
 #include "BenPort.h"
 #include <string.h>
 #include "2s2h/BenGui/HudEditor.h"
+#include "2s2h/BenGui/DualScreen.h"
 #include "2s2h/BenGui/CosmeticEditor.h"
 #include "2s2h_assets.h"
 #include "2s2h/GameInteractor/GameInteractor.h"
@@ -6088,7 +6089,11 @@ static void Interface_DrawControllerLabel(PlayState* play, HudEditorElementID id
 void Interface_DrawItemButtons(PlayState* play) {
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
     extern int TwoShipTouchHudActive(void);
-    if (TwoShipTouchHudActive()) return;
+    if (TwoShipTouchHudActive()
+#ifdef __ANDROID__
+        && !DualScreen_HudTarget()
+#endif
+    ) return;
 #endif
     static TexturePtr sCUpLabelTextures[LANGUAGE_MAX] = {
         gTatlCUpENGTex, // LANGUAGE_JPN
@@ -6352,10 +6357,15 @@ s16 sDpadItemIconTop[] = {
 
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
 extern int TwoShipTouchRect(int slot,float* x,float* y,float* size);
+extern int TwoShipWindowIcon(const char* path,float x,float y,float w,float h,int alpha);
 static int Interface_DrawTouchIcon(PlayState* play, TexturePtr texture, int slot) {
+#ifdef __ANDROID__
+    if (DualScreen_HudTarget()) return 0;
+#endif
     float x,y,size;
     int visible=TwoShipTouchRect(slot,&x,&y,&size);
     if (visible <= 0) return visible != 0;
+    if (TwoShipWindowIcon(texture,x,y,size,size,255)) return 1;
     int left=OTRGetRectDimensionFromLeftEdge(0);
     int width=OTRGetRectDimensionFromRightEdge(SCREEN_WIDTH)-left;
     int side=MAX(1,(int)(size*SCREEN_HEIGHT));
@@ -6368,10 +6378,20 @@ static int Interface_DrawTouchIcon(PlayState* play, TexturePtr texture, int slot
 }
 #endif
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
-static int Interface_DrawTouchAmmo(PlayState* play,int slot,int tens,int ones) {
+extern int TwoShipTintedIcon(const char* path,float x,float y,float w,float h,int alpha,int tint,float offsetX);
+static int Interface_DrawTouchAmmo(PlayState* play,int slot,int tens,int ones,int alpha,int tint) {
+#ifdef __ANDROID__
+    if (DualScreen_HudTarget()) return 0;
+#endif
     float x,y,s;
     int visible=TwoShipTouchRect(slot,&x,&y,&s);
     if(visible<=0) return visible!=0;
+    const float digit=8.f/SCREEN_HEIGHT;
+    const float baseline=y+s*.25f+digit*.5f;
+    if (TwoShipTintedIcon(gAmmoDigitTextures[ones],x,baseline,digit,digit,alpha,tint,tens?3.f/SCREEN_HEIGHT:0.f)) {
+        if (tens) TwoShipTintedIcon(gAmmoDigitTextures[tens],x,baseline,digit,digit,alpha,tint,-3.f/SCREEN_HEIGHT);
+        return 1;
+    }
     int left=OTRGetRectDimensionFromLeftEdge(0);
     int px=left+(int)(x*(OTRGetRectDimensionFromRightEdge(SCREEN_WIDTH)-left))-6;
     int py=(int)((y+s*.25f)*SCREEN_HEIGHT);
@@ -6462,6 +6482,7 @@ s16 sDpadItemAmmoY[] = {
 };
 
 void Interface_Dpad_DrawAmmoCount(PlayState* play, s16 button, s16 alpha) {
+    int ammoTint = 0xffffff;
     u8 i;
     u16 ammo;
 
@@ -6501,10 +6522,12 @@ void Interface_Dpad_DrawAmmoCount(PlayState* play, s16 button, s16 alpha) {
             ((i == ITEM_POWDER_KEG) && GameInteractor_Should(VB_POWDER_KEG_AMMO_AT_CAPACITY, ammo == 1)) ||
             ((i == ITEM_PICTOGRAPH_BOX) && (ammo == 1)) || ((i == ITEM_MAGIC_BEANS) && (ammo == 20))) {
             gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 120, 255, 0, alpha);
+            ammoTint = 0x78ff00;
         }
 
         if ((u32)ammo == 0) {
             gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 100, 100, 100, alpha);
+            ammoTint = 0x646464;
         }
 
         for (i = 0; ammo >= 10; i++) {
@@ -6512,7 +6535,7 @@ void Interface_Dpad_DrawAmmoCount(PlayState* play, s16 button, s16 alpha) {
         }
 
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
-        if (!Interface_DrawTouchAmmo(play,7-button,i,ammo))
+        if (!Interface_DrawTouchAmmo(play,7-button,i,ammo,alpha,ammoTint))
 #endif
         {
         if (ControllerHud_GetStyle() == CONTROLLER_HUD_RESTORATION) {
@@ -6625,6 +6648,7 @@ void Interface_DrawItemIconTexture(PlayState* play, TexturePtr texture, s16 butt
 }
 
 void Interface_DrawAmmoCount(PlayState* play, s16 button, s16 alpha) {
+    int ammoTint = 0xffffff;
     static s16 sAmmoDigitsXPositions[] = { 162, 228, 250, 272 };
     static s16 sAmmoDigitsYPositions[] = { 35, 35, 51, 35 };
     u8 i;
@@ -6676,10 +6700,12 @@ void Interface_DrawAmmoCount(PlayState* play, s16 button, s16 alpha) {
                    ((i == ITEM_POWDER_KEG) && GameInteractor_Should(VB_POWDER_KEG_AMMO_AT_CAPACITY, ammo == 1)) ||
                    ((i == ITEM_PICTOGRAPH_BOX) && (ammo == 1)) || ((i == ITEM_MAGIC_BEANS) && (ammo == 20))) {
             gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 120, 255, 0, alpha);
+            ammoTint = 0x78ff00;
         }
 
         if ((u32)ammo == 0) {
             gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 100, 100, 100, alpha);
+            ammoTint = 0x646464;
         }
 
         for (i = 0; ammo >= 10; i++) {
@@ -6687,7 +6713,7 @@ void Interface_DrawAmmoCount(PlayState* play, s16 button, s16 alpha) {
         }
 
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
-        if (!Interface_DrawTouchAmmo(play,button,i,ammo))
+        if (!Interface_DrawTouchAmmo(play,button,i,ammo,alpha,ammoTint))
 #endif
         {
         s16 x, y;
@@ -6724,10 +6750,14 @@ void Interface_DrawAmmoCount(PlayState* play, s16 button, s16 alpha) {
 
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
 // The B action text (Punch, etc.) is a different draw path from the B item icon.
-static int Interface_DrawTouchBAction(PlayState* play) {
+static int Interface_DrawTouchBAction(PlayState* play, TexturePtr label) {
+#ifdef __ANDROID__
+    if (DualScreen_HudTarget()) return 0;
+#endif
     float x, y, size;
     int visible = TwoShipTouchRect(0, &x, &y, &size);
     if (visible <= 0) return visible != 0;
+    if (TwoShipWindowIcon(label,x,y,size,size*DO_ACTION_TEX_HEIGHT/DO_ACTION_TEX_WIDTH,play->interfaceCtx.bAlpha)) return 1;
     int left = OTRGetRectDimensionFromLeftEdge(0);
     int width = MAX(1, (int)(size * SCREEN_HEIGHT));
     int height = MAX(1, width * DO_ACTION_TEX_HEIGHT / DO_ACTION_TEX_WIDTH);
@@ -6802,7 +6832,7 @@ void Interface_DrawBButtonIcons(PlayState* play) {
                                G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
 
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
-        if (Interface_DrawTouchBAction(play)) goto bActionDrawn;
+        if (Interface_DrawTouchBAction(play,interfaceCtx->doActionSegment[DO_ACTION_SEG_B].mainTex)) goto bActionDrawn;
 #endif
         if (Interface_DrawRestorationAction(play, HUD_EDITOR_ELEMENT_B,
                                             interfaceCtx->doActionSegment[DO_ACTION_SEG_B].mainTex,
@@ -6864,7 +6894,7 @@ void Interface_DrawBButtonIcons(PlayState* play) {
                                G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
 
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
-        if (Interface_DrawTouchBAction(play)) goto bActionDrawn;
+        if (Interface_DrawTouchBAction(play,interfaceCtx->doActionSegment[DO_ACTION_SEG_B].subTex)) goto bActionDrawn;
 #endif
         if (Interface_DrawRestorationAction(play, HUD_EDITOR_ELEMENT_B,
                                             interfaceCtx->doActionSegment[DO_ACTION_SEG_B].subTex,
@@ -7064,6 +7094,9 @@ void Interface_DrawAButton(PlayState* play) {
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
     float tx,ty,ts;
     int touchAction=TwoShipTouchRect(9,&tx,&ty,&ts);
+#ifdef __ANDROID__
+    if (DualScreen_HudTarget()) touchAction = 0;
+#endif
     if (touchAction) {
         OPEN_DISPS(play->state.gfxCtx);
         if (touchAction>0) {
@@ -7077,9 +7110,11 @@ void Interface_DrawAButton(PlayState* play) {
                            : interfaceCtx->doActionSegment[DO_ACTION_SEG_A].subTex;
             Gfx_SetupDL39_Overlay(play->state.gfxCtx);
             gDPSetPrimColor(OVERLAY_DISP++,0,0,255,255,255,interfaceCtx->aAlpha);
+            if (!TwoShipWindowIcon(tex,tx,ty,ts,ts*DO_ACTION_TEX_HEIGHT/DO_ACTION_TEX_WIDTH,interfaceCtx->aAlpha)) {
             gDPSetCombineMode(OVERLAY_DISP++,G_CC_MODULATEIA_PRIM,G_CC_MODULATEIA_PRIM);
             gDPLoadTextureBlock_4b(OVERLAY_DISP++,tex,G_IM_FMT_IA,DO_ACTION_TEX_WIDTH,DO_ACTION_TEX_HEIGHT,0,G_TX_WRAP,G_TX_WRAP,0,0,0,0);
             gSPWideTextureRectangle(OVERLAY_DISP++,x*4,y*4,(x+w)*4,(y+h)*4,G_TX_RENDERTILE,0,0,1024*DO_ACTION_TEX_WIDTH/w,1024*DO_ACTION_TEX_HEIGHT/h);
+            }
         }
         CLOSE_DISPS(play->state.gfxCtx);
         return;
@@ -9411,6 +9446,77 @@ TexturePtr sStoryTLUTs[] = {
     gStoryGiantsLeavingTLUT,
 };
 
+#ifdef __ANDROID__
+void DualScreen_ResetView(PlayState* play) {
+    Interface_SetOrthoView(&play->interfaceCtx);
+    Gfx_SetupDL39_Overlay(play->state.gfxCtx);
+}
+
+void DualScreen_TargetRects(s32* rects) {
+    for (int i = 0; i < 7; ++i) {
+        s16 x, y, w, h, dx = 512, dy = 512;
+        const int style = ControllerHud_GetStyle();
+        if (i < 3) {
+            HudEditor_SetActiveElement(HUD_EDITOR_ELEMENT_C_LEFT+i);
+            x = sBCButtonXPositions[i+1]; y = sBCButtonYPositions[i+1]; w = h = 24;
+            if (style && ControllerHud_GetAnchor(HUD_EDITOR_ELEMENT_C_LEFT+i, &x, &y)) {
+                w = h = style == CONTROLLER_HUD_WIND_WAKER ? 20 : 16;
+                if (i == 2 && style == CONTROLLER_HUD_RESTORATION) y -= 7;
+            } else if (HudEditor_ShouldOverrideDraw()) {
+                HudEditor_ModifyDrawValues(&x,&y,&w,&h,&dx,&dy);
+            }
+        } else {
+            const int b = i-3;
+            HudEditor_SetActiveElement(HUD_EDITOR_ELEMENT_D_PAD);
+            x = sDpadItemIconLeft[b]; y = sDpadItemIconTop[b]; w = h = 16;
+            if (style == CONTROLLER_HUD_RESTORATION) {
+                Interface_RestorationDpadItemCenter(b,&x,&y);
+                x -= 7; y -= 7; w = h = 14;
+            } else if (HudEditor_ShouldOverrideDraw()) {
+                HudEditor_ModifyDrawValues(&x,&y,&w,&h,&dx,&dy);
+            }
+        }
+        rects[i*4] = x; rects[i*4+1] = y; rects[i*4+2] = w; rects[i*4+3] = h;
+    }
+    HudEditor_SetActiveElement(HUD_EDITOR_ELEMENT_NONE);
+}
+
+void DualScreen_DrawHud(PlayState* play) {
+    DualScreen_ResetView(play);
+    LifeMeter_Draw(play);
+    Gfx_SetupDL39_Overlay(play->state.gfxCtx);
+    Magic_DrawMeter(play);
+    // Wallet stays in the left status column, independent of the top-screen HUD editor.
+    {
+        OPEN_DISPS(play->state.gfxCtx);
+        int wallet = CUR_UPG_VALUE(UPG_WALLET);
+        Gfx_SetupDL39_Overlay(play->state.gfxCtx);
+        HudEditor_SetActiveElement(HUD_EDITOR_ELEMENT_NONE);
+        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, sRupeeCounterIconPrimColors[wallet].r,
+                        sRupeeCounterIconPrimColors[wallet].g, sRupeeCounterIconPrimColors[wallet].b, 255);
+        gDPSetEnvColor(OVERLAY_DISP++, sRupeeCounterIconEnvColors[wallet].r,
+                       sRupeeCounterIconEnvColors[wallet].g, sRupeeCounterIconEnvColors[wallet].b, 255);
+        OVERLAY_DISP = Gfx_DrawTexRectIA8(OVERLAY_DISP, gRupeeCounterIconTex, 16, 16, 26, 206, 16, 16, 1024, 1024);
+        CLOSE_DISPS(play->state.gfxCtx);
+    }
+    Gfx_SetupDL39_Overlay(play->state.gfxCtx);
+    Interface_DrawItemButtons(play);
+    if (GET_PLAYER(play)->transformation == GET_PLAYER_FORM) Interface_DrawBButtonIcons(play);
+    Interface_DrawCButtonIcons(play);
+    if (ControllerHud_DpadEquipsEnabled()) Interface_DrawDButtonIcons(play);
+    Interface_DrawAButton(play);
+    DualScreen_ResetView(play);
+    int style = ControllerHud_GetStyle();
+    if (style) {
+        Interface_DrawControllerLabel(play, HUD_EDITOR_ELEMENT_A, play->interfaceCtx.aAlpha, 5);
+        Interface_DrawControllerLabel(play, HUD_EDITOR_ELEMENT_B, play->interfaceCtx.bAlpha, 16);
+        Interface_DrawControllerLabel(play, HUD_EDITOR_ELEMENT_C_LEFT, play->interfaceCtx.cLeftAlpha, 16);
+        Interface_DrawControllerLabel(play, HUD_EDITOR_ELEMENT_C_DOWN, play->interfaceCtx.cDownAlpha, 16);
+        Interface_DrawControllerLabel(play, HUD_EDITOR_ELEMENT_C_RIGHT, play->interfaceCtx.cRightAlpha, 16);
+    }
+}
+#endif
+
 void Interface_Draw(PlayState* play) {
     s32 pad;
     InterfaceContext* interfaceCtx = &play->interfaceCtx;
@@ -9437,6 +9543,12 @@ void Interface_Draw(PlayState* play) {
         Interface_SetOrthoView(interfaceCtx);
 
         GameInteractor_ExecuteOnInterfaceDrawStart();
+#ifdef __ANDROID__
+        DualScreen_Draw(play);
+        const bool dashboardOnly = DualScreen_HideTop();
+#else
+        const bool dashboardOnly = false;
+#endif
 
         // Draw Grandma's Story
         if (interfaceCtx->storyDmaStatus == STORY_DMA_DONE) {
@@ -9480,12 +9592,12 @@ void Interface_Draw(PlayState* play) {
                                  SCREEN_HEIGHT);
         }
 
-        LifeMeter_Draw(play);
+        if (!dashboardOnly) LifeMeter_Draw(play);
 
         Gfx_SetupDL39_Overlay(play->state.gfxCtx);
 
         // Draw Rupee Icon
-        if (GameInteractor_Should(VB_DRAW_RUPEE_ICON, true)) {
+        if (!dashboardOnly && GameInteractor_Should(VB_DRAW_RUPEE_ICON, true)) {
             gDPSetPrimColorOverride(OVERLAY_DISP++, 0, 0, sRupeeCounterIconPrimColors[CUR_UPG_VALUE(UPG_WALLET)].r,
                                     sRupeeCounterIconPrimColors[CUR_UPG_VALUE(UPG_WALLET)].g,
                                     sRupeeCounterIconPrimColors[CUR_UPG_VALUE(UPG_WALLET)].b, interfaceCtx->magicAlpha,
@@ -9735,7 +9847,7 @@ void Interface_Draw(PlayState* play) {
         gDPSetCombineLERP(OVERLAY_DISP++, 0, 0, 0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0, 0, 0, 0, PRIMITIVE, TEXEL0, 0,
                           PRIMITIVE, 0);
 
-        if (GameInteractor_Should(VB_DRAW_RUPEE_COUNTER, true)) {
+        if (!dashboardOnly && GameInteractor_Should(VB_DRAW_RUPEE_COUNTER, true)) {
             counterDigits[0] = counterDigits[1] = 0;
             counterDigits[2] = gSaveContext.save.saveInfo.playerData.rupees;
 
@@ -9810,8 +9922,10 @@ void Interface_Draw(PlayState* play) {
             }
         }
 
-        Magic_DrawMeter(play);
-        Map_DrawMinimap(play);
+        if (!dashboardOnly) {
+            Magic_DrawMeter(play);
+            Map_DrawMinimap(play);
+        }
 
         if ((R_PAUSE_BG_PRERENDER_STATE != 2) && (R_PAUSE_BG_PRERENDER_STATE != 3)) {
             if (CVarGetInteger("gModes.MirroredWorld.State", 0)) {
@@ -9827,6 +9941,7 @@ void Interface_Draw(PlayState* play) {
 
         Gfx_SetupDL39_Overlay(play->state.gfxCtx);
 
+        if (!dashboardOnly) {
         Interface_DrawItemButtons(play);
         const int controllerStyle = ControllerHud_GetStyle();
         if (controllerStyle == CONTROLLER_HUD_RESTORATION) {
@@ -9858,6 +9973,9 @@ void Interface_Draw(PlayState* play) {
             }
         }
 
+        } else {
+            Interface_SetOrthoView(interfaceCtx);
+        }
         // Draw either the minigame countdown or the three-day clock
         if (!IS_PAUSED(&play->pauseCtx)) {
             if ((interfaceCtx->minigameState != MINIGAME_STATE_NONE) &&
@@ -9895,7 +10013,11 @@ void Interface_Draw(PlayState* play) {
                                                       sMinigameCountdownTexWidths[sp2CE], 32, 0);
                 }
             } else {
+#ifdef __ANDROID__
+                DualScreen_DrawClock(play);
+#else
                 Interface_DrawClock(play);
+#endif
             }
         }
 

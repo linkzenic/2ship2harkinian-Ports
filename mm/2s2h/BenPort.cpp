@@ -1,4 +1,5 @@
 #include "BenPort.h"
+#include "2s2h/BenGui/DualScreen.h"
 #include <iostream>
 #include <algorithm>
 #include <filesystem>
@@ -1494,6 +1495,9 @@ extern "C" void Graph_ProcessGfxCommands(Gfx* commands) {
     }
 
     RunCommands(commands, start_time, step, next_original_frame, count);
+#ifdef __ANDROID__
+    DualScreen_Publish();
+#endif
 
     last_fps = fps;
     last_update_rate = R_UPDATE_RATE;
@@ -2364,10 +2368,16 @@ extern "C" void OTRControllerCallback(uint8_t rumble) {
 }
 
 extern "C" float OTRGetAspectRatio() {
+#ifdef __ANDROID__
+    if (DualScreen_HudTarget()) return 4.0f / 3.0f;
+#endif
     return Ship::Context::GetRawInstance()->GetWindow()->GetAspectRatio();
 }
 
 extern "C" float OTRGetDimensionFromLeftEdge(float v) {
+#ifdef __ANDROID__
+    if (DualScreen_HudTarget()) return v;
+#endif
     auto fastWnd = std::dynamic_pointer_cast<Fast::Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow());
     auto intP = fastWnd->GetInterpreterWeak().lock();
 
@@ -2382,6 +2392,9 @@ extern "C" float OTRGetDimensionFromLeftEdge(float v) {
 }
 
 extern "C" float OTRGetDimensionFromRightEdge(float v) {
+#ifdef __ANDROID__
+    if (DualScreen_HudTarget()) return v;
+#endif
     auto fastWnd = std::dynamic_pointer_cast<Fast::Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow());
     auto intP = fastWnd->GetInterpreterWeak().lock();
 

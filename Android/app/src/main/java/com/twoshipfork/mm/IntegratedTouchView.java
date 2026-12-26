@@ -177,6 +177,10 @@ final class IntegratedTouchView extends View {
         if (insets != null && android.os.Build.VERSION.SDK_INT >= 30) {
             android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             left += safe.left; right += safe.right; top += safe.top; bottom += safe.bottom;
+            if (DualScreen.enabled()) {
+                android.graphics.Insets reserved = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars());
+                bottom += Math.max(0, reserved.bottom-safe.bottom);
+            }
         }
         final int gray = 0xff626b78, yellow = 0xffdfb52b;
         if (shown || editing) {

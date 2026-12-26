@@ -1,4 +1,5 @@
 #include "BenMenu.h"
+#include "DualScreen.h"
 #include "BenGui.hpp"
 #include "UIWidgets.hpp"
 #include "BenPort.h"
@@ -64,6 +65,7 @@ static const std::unordered_map<int32_t, const char*> touchFaceButtonLayoutMap =
 #endif
 
 #include <fast/Fast3dGui.h>
+#include <fast/resource/type/Texture.h>
 #include <fast/Fast3dWindow.h>
 
 extern "C" {
@@ -147,6 +149,40 @@ void TwoShipIntegratedCamera(int x,int y) {
 static std::atomic<int> touchScene{0}, touchContent{0};
 static std::mutex touchLayoutLock;
 static float touchAnchors[32]{};
+extern "C" int TwoShipTouchHudActive(void);
+// The game framebuffer clips at the black bars; native controls span the window.
+struct TouchArtwork { const char* path; float x,y,w,h; int alpha,tint; float offsetX; };
+static std::vector<TouchArtwork> touchArtwork;
+extern "C" int TwoShipTintedIcon(const char* path,float x,float y,float w,float h,int alpha,int tint,float offsetX) {
+    if (!path || (!CVarGetInteger(CVAR_PREFIX_ADVANCED_RESOLUTION ".Enabled",0) && !CVarGetInteger(CVAR_LOW_RES_MODE,0))) return 0;
+    std::lock_guard<std::mutex> guard(touchLayoutLock);
+    touchArtwork.push_back({path,x,y,w,h,alpha,tint,offsetX});
+    return 1;
+}
+extern "C" int TwoShipWindowIcon(const char* path,float x,float y,float w,float h,int alpha) {
+    return TwoShipTintedIcon(path,x,y,w,h,alpha,0xffffff,0);
+}
+static void DrawTouchArtwork() {
+    std::lock_guard<std::mutex> guard(touchLayoutLock);
+    if (!TwoShipTouchHudActive() || touchArtwork.empty()) return;
+    auto gui=std::dynamic_pointer_cast<Fast::Fast3dGui>(Ship::Context::GetRawInstance()->GetWindow()->GetGui());
+    if (!gui) return;
+    auto* vp=ImGui::GetMainViewport();
+    auto* list=ImGui::GetForegroundDrawList(vp);
+    for (const auto& icon:touchArtwork) {
+        if (!gui->HasTextureByName(icon.path)) {
+            auto res=Ship::Context::GetRawInstance()->GetResourceManager()->LoadResource(icon.path,false);
+            auto texture=std::dynamic_pointer_cast<Fast::Texture>(res);
+            if (!texture) continue;
+            gui->LoadGuiTexture(icon.path,*texture,"",ImVec4(1,1,1,1));
+        }
+        // Only the button center is width-relative. Digit spacing uses the same scale as glyph size.
+        float cx=vp->Pos.x+icon.x*vp->Size.x+icon.offsetX*vp->Size.y, cy=vp->Pos.y+icon.y*vp->Size.y;
+        float w=icon.w*vp->Size.y*.5f, h=icon.h*vp->Size.y*.5f;
+        list->AddImage(gui->GetTextureByName(icon.path),ImVec2(cx-w,cy-h),ImVec2(cx+w,cy+h),
+                       ImVec2(0,0),ImVec2(1,1),IM_COL32(icon.tint>>16,(icon.tint>>8)&255,icon.tint&255,icon.alpha));
+    }
+}
 #if defined(__IOS__)
 static std::atomic<float> touchFooterTop{1.f};
 float TwoShipTouchFooterTop() { return touchFooterTop.load(); }
@@ -182,6 +218,7 @@ extern "C" int TwoShipTouchRect(int slot,float* x,float* y,float* size) {
 }
 int TwoShipIntegratedState() { return touchScene.load(); }
 extern "C" void TwoShipRefreshTouch(GameState* state) {
+    { std::lock_guard<std::mutex> guard(touchLayoutLock); touchArtwork.clear(); }
     auto context=Ship::Context::GetRawInstance();
     bool menu=context && context->GetWindow() && context->GetWindow()->GetGui() && context->GetWindow()->GetGui()->GetMenuOrMenubarVisible();
     TouchFreeLook::input.BeginFrame(!menu && gPlayState && state == &gPlayState->state && CVarGetInteger(TouchFreeLook::Mode,0) == 1 &&
@@ -1318,6 +1355,12 @@ void BenMenu::AddSettings() {
 #endif
 
     path = { "Settings", "Controller HUD", SECTION_COLUMN_1 };
+#ifdef __ANDROID__
+    AddSidebarEntry("Settings", "Dual Screen", 1);
+    WidgetPath dualScreenPath = { "Settings", "Dual Screen", SECTION_COLUMN_1 };
+    AddWidget(dualScreenPath, "Dual Screen", WIDGET_CUSTOM)
+        .CustomFunction([](WidgetInfo&) { DrawDualScreenOptions(); });
+#endif
     AddSidebarEntry("Settings", "Controller HUD", 1);
     AddWidget(path, "Controller HUD Settings", WIDGET_CUSTOM).CustomFunction([](WidgetInfo&) { DrawControllerHudOptions(); });
 
@@ -3036,6 +3079,9 @@ void BenMenu::UpdateElement() {
 }
 
 void BenMenu::Draw() {
+#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+    DrawTouchArtwork();
+#endif
     Ship::Menu::Draw();
 }
 

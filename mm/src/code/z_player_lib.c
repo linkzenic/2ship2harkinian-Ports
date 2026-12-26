@@ -2121,6 +2121,50 @@ void Player_DrawImpl(PlayState* play, void** skeleton, Vec3s* jointTable, s32 dL
     CLOSE_DISPS(play->state.gfxCtx);
 }
 
+#ifdef __ANDROID__
+// Borrow the current pose, not the gameplay callbacks that update colliders and effects.
+static s32 DashboardLimb(PlayState* play, s32 limb, Gfx** dl, Vec3f* pos, Vec3s* rot, Actor* actor) {
+    Player* p = (Player*)actor;
+    if (limb == PLAYER_LIMB_WAIST && p->waistDLists) *dl = p->waistDLists[0];
+    if (limb == PLAYER_LIMB_LEFT_HAND && p->leftHandDLists) *dl = p->leftHandDLists[0];
+    if (limb == PLAYER_LIMB_RIGHT_HAND && p->rightHandDLists) *dl = p->rightHandDLists[0];
+    if (limb == PLAYER_LIMB_SHEATH && p->sheathDLists) *dl = p->sheathDLists[0];
+    return 0;
+}
+
+void Player_DrawDashboardDoll(PlayState* play, int yaw) {
+    Player* p = GET_PLAYER(play);
+    if (!p->skelAnime.skeleton || !p->skelAnime.jointTable || !p->actor.draw ||
+        p->transformation != GET_PLAYER_FORM || !p->skelAnime.dListCount) return;
+    GraphicsContext* ctx = play->state.gfxCtx;
+    OPEN_DISPS(ctx);
+    Gfx* branch = POLY_OPA_DISP++;
+    gSPDisplayList(OVERLAY_DISP++, branch + 1);
+    Vp* vp = GRAPH_ALLOC(ctx, sizeof(Vp));
+    *vp = (Vp){ .vp = { {640,480,511,0}, {640,480,511,0} } };
+    Mtx* projection = GRAPH_ALLOC(ctx, sizeof(Mtx));
+    Mtx* camera = GRAPH_ALLOC(ctx, sizeof(Mtx));
+    u16 norm;
+    guPerspective(projection, &norm, 45, 4.f/3.f, 1, 500, 1);
+    guLookAt(camera, 0, 0, 110, 0, 0, 0, 0, 1, 0);
+    Gfx_SetupDL25_Opa(ctx);
+    gSPViewport(POLY_OPA_DISP++, vp);
+    gDPSetScissor(POLY_OPA_DISP++, G_SC_NON_INTERLACE, 0, 0, 320, 240);
+    gSPMatrix(POLY_OPA_DISP++, projection, G_MTX_LOAD | G_MTX_PROJECTION | G_MTX_NOPUSH);
+    gSPMatrix(POLY_OPA_DISP++, camera, G_MTX_MUL | G_MTX_PROJECTION | G_MTX_NOPUSH);
+    Matrix_Push();
+    Matrix_Translate(0, -24, 0, MTXMODE_NEW);
+    Matrix_RotateYS((s16)yaw, MTXMODE_APPLY);
+    Matrix_Scale(.01f,.01f,.01f,MTXMODE_APPLY);
+    Player_DrawImpl(play, p->skelAnime.skeleton, p->skelAnime.jointTable, p->skelAnime.dListCount, 0,
+                    p->transformation, 0, p->actor.shape.face, DashboardLimb, NULL, &p->actor);
+    Matrix_Pop();
+    gSPEndDisplayList(POLY_OPA_DISP++);
+    Graph_BranchDlist(branch, POLY_OPA_DISP);
+    CLOSE_DISPS(ctx);
+}
+#endif
+
 Vec3f D_801C08C0[PLAYER_FORM_MAX] = {
     { 1304.0f, 0.0f, 0.0f }, // PLAYER_FORM_FIERCE_DEITY
     { 1156.0f, 0.0f, 0.0f }, // PLAYER_FORM_GORON

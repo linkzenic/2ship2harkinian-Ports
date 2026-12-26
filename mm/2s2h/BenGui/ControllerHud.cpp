@@ -1,4 +1,5 @@
 #include "HudEditor.h"
+#include "DualScreen.h"
 #include "MobileGyro.h"
 #include "BenGui.hpp"
 #include "2s2h/BenPort.h"
@@ -399,7 +400,11 @@ extern "C" int ControllerHud_GetStyle() {
     const int style = CVarGetInteger("gHudEditor.Controller.Style", 0);
     if (style <= CONTROLLER_HUD_ORIGINAL || style > CONTROLLER_HUD_WIND_WAKER) return 0;
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
-    if (TwoShipTouchHudActive() || TwoShipClassicTouchVisible()) return 0;
+    if (
+#ifdef __ANDROID__
+        !DualScreen_HudTarget() &&
+#endif
+        (TwoShipTouchHudActive() || TwoShipClassicTouchVisible())) return 0;
 #endif
     return style;
 }
@@ -407,8 +412,39 @@ extern "C" int ControllerHud_GetStyle() {
 extern "C" bool ControllerHud_GetAnchor(HudEditorElementID id, s16* x, s16* y) {
     const auto* slot = GetSlot(id);
     const int style = slot ? ControllerHud_GetStyle() : 0;
+#ifdef __ANDROID__
+    if (!style && DualScreen_HudTarget() && id == HUD_EDITOR_ELEMENT_D_PAD) {
+        *x = 32;
+        *y = 137;
+        return true;
+    }
+#endif
     if (!style) return false;
     const bool wind = style == CONTROLLER_HUD_WIND_WAKER;
+#ifdef __ANDROID__
+    if (DualScreen_HudTarget()) {
+        // Capture both themes on the same diamond. The lower view places the D-pad
+        // independently of the heart rows and magic meter, as in Unbound.
+        if (id == HUD_EDITOR_ELEMENT_D_PAD) {
+            *x = wind ? 36 : 38;
+            *y = wind ? 141 : 143;
+        } else {
+            *x = slot->x;
+            *y = slot->y;
+            if (wind) {
+                const int half = id == HUD_EDITOR_ELEMENT_A ? CONTROLLER_HUD_WIND_A_SIZE/2 : kWindFaceHalf;
+                if (id == HUD_EDITOR_ELEMENT_C_RIGHT) {
+                    *x = 284;
+                    *y = 22;
+                } else if (id != HUD_EDITOR_ELEMENT_C_UP) {
+                    *x += kRestHalf-half;
+                    *y += kRestHalf-half;
+                }
+            }
+        }
+        return true;
+    }
+#endif
     const s16 posX = wind ? slot->windX : slot->x;
     *x = id == HUD_EDITOR_ELEMENT_D_PAD ? OTRGetRectDimensionFromLeftEdge(posX)
                                        : OTRGetRectDimensionFromRightEdge(posX);

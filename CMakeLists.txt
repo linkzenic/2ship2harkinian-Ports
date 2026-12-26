@@ -204,6 +204,12 @@ add_compile_definitions(CONTROLLERBUTTONS_T=uint32_t)
 # Sub-projects
 ################################################################################
 if(ANDROID)
+    # The secondary display needs isolated render targets on Android only.
+    execute_process(
+        COMMAND ${CMAKE_COMMAND} -Dpatch_file=${CMAKE_CURRENT_SOURCE_DIR}/CMake/patches/android-dual-screen.patch
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/libultraship/cmake/dependencies/git-patch.cmake
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/libultraship
+        COMMAND_ERROR_IS_FATAL ANY)
     include(FetchContent)
     # Use SDL's device-specific Android haptics for its gamepad rumble API.
     FetchContent_Declare(SDL2

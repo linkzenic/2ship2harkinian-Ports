@@ -1,5 +1,6 @@
 
 #include "HudEditor.h"
+#include "DualScreen.h"
 #include "macros.h"
 #include "2s2h/ShipInit.hpp"
 #include "2s2h/BenPort.h"
@@ -51,6 +52,9 @@ extern "C" int TwoShipTouchHudActive(void);
 extern "C" int TwoShipClassicTouchVisible(void);
 #endif
 static bool IntegratedTouchCorners() {
+#ifdef __ANDROID__
+    if (DualScreen_HudTarget()) return false;
+#endif
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
     if (hudEditorActiveElement != HUD_EDITOR_ELEMENT_MINIMAP && hudEditorActiveElement != HUD_EDITOR_ELEMENT_RUPEE_COUNTER) return false;
     const auto& elem = hudEditorElements[hudEditorActiveElement];
@@ -72,6 +76,9 @@ static bool IntegratedTouchCorners() {
 #endif
 }
 extern "C" bool HudEditor_ShouldOverrideDraw() {
+#ifdef __ANDROID__
+    if (DualScreen_HudTarget() && hudEditorActiveElement == HUD_EDITOR_ELEMENT_MINIMAP) return false;
+#endif
     s16 x, y;
     if (ControllerHud_GetAnchor(hudEditorActiveElement, &x, &y) || IntegratedTouchCorners()) return true;
     return hudEditorActiveElement != HUD_EDITOR_ELEMENT_NONE &&

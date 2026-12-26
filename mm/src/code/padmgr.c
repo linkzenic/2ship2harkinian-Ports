@@ -493,6 +493,15 @@ void PadMgr_UpdateInputs(void) {
 #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
         extern void TwoShipMergeTouch(OSContPad*);
         if (i == 0) TwoShipMergeTouch(&input->cur);
+#ifdef __ANDROID__
+        extern int DualScreen_BlockInput(int neutral);
+        if (i == 0 && DualScreen_BlockInput(input->cur.button == 0 && ABS(input->cur.stick_x) < 12 &&
+                                            ABS(input->cur.stick_y) < 12)) {
+            input->cur.button = 0;
+            input->cur.stick_x = input->cur.stick_y = 0;
+            input->press.button = input->rel.button = 0;
+        }
+#endif
 #endif
         // If opposed directions on the D-Pad are pressed at the same time, mask both out
         if ((input->cur.button & (BTN_DDOWN | BTN_DUP)) == (BTN_DDOWN | BTN_DUP)) {

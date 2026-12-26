@@ -46,6 +46,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -120,6 +121,8 @@ public class MainActivity extends SDLActivity{
     @Override
     protected void onResume() {
         super.onResume();
+        if (dualScreen == null) dualScreen = new DualScreen(this);
+        dualScreen.resume();
         if (integrated != null) integrated.resume();
         applyImmersiveFullscreen();
     }
@@ -147,10 +150,15 @@ public class MainActivity extends SDLActivity{
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
         decorView.setSystemUiVisibility(flags);
         window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        window.clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN);
+        window.clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN |
+                WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION |
+                WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            // Let the SDL surface and touch layer draw behind the hidden navigation bar.
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
             window.setStatusBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) window.setNavigationBarDividerColor(Color.TRANSPARENT);
             window.setNavigationBarColor(Color.TRANSPARENT);
         }
 
@@ -1071,7 +1079,28 @@ public class MainActivity extends SDLActivity{
         if (integrated != null) integrated.resume();
     }); }
     public void editIntegratedLayout() { runOnUiThread(() -> { if (integrated != null) integrated.startEditing(); }); }
-    @Override protected void onPause() { if (integrated != null) integrated.suspend(); super.onPause(); }
+    private DualScreen dualScreen;
+    private boolean dashboardHidden;
+    void setDualScreenOverlayHidden(boolean hidden) {
+        if (dashboardHidden == hidden) return;
+        dashboardHidden = hidden;
+        applyTouchControlsVisibility();
+    }
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (dualScreen != null && dualScreen.motion(event)) {
+            super.dispatchGenericMotionEvent(event);
+            return true;
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (dualScreen != null && dualScreen.key(event)) {
+            if (event.getAction() == KeyEvent.ACTION_UP) super.dispatchKeyEvent(event);
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+    @Override protected void onPause() { if (dualScreen != null) dualScreen.pause(); if (integrated != null) integrated.suspend(); super.onPause(); }
     @Override public void onBackPressed() { if (integrated == null || !integrated.cancelEditing()) super.onBackPressed(); }
     private Button button1, button2, button3, button4;
     private Button buttonA, buttonB, buttonX, buttonY;
@@ -1309,7 +1338,7 @@ public class MainActivity extends SDLActivity{
             return;
         }
 
-        boolean touchControlsDisabled = preferences.getBoolean(PREF_TOUCH_CONTROLS_DISABLED, false);
+        boolean touchControlsDisabled = dashboardHidden || preferences.getBoolean(PREF_TOUCH_CONTROLS_DISABLED, false);
         if (integrated != null) integrated.configure(touchStyle,!touchControlsDisabled,
             preferences.getBoolean(PREF_TOUCH_LEFT_STICK_FLOATING,true),preferences.getInt("Floating right stick",1)!=0,
             .75f+.25f*preferences.getInt("Size",1),new float[]{.15f,.35f,.55f,.75f,1f}[preferences.getInt("Opacity",2)],preferences.getInt("Transparent sticks",0)!=0);

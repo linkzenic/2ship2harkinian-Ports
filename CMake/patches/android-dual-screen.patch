@@ -1,0 +1,110 @@
+diff --git a/include/fast/interpreter.h b/include/fast/interpreter.h
+index b165d04c..cae320d1 100644
+--- a/include/fast/interpreter.h
++++ b/include/fast/interpreter.h
+@@ -387,6 +387,7 @@ class Interpreter {
+     void SetMaxFrameLatency(int latency);
+     int CreateFrameBuffer(uint32_t width, uint32_t height, uint32_t native_width, uint32_t native_height,
+                           uint8_t resize, bool forceFixedAspect = false);
++    int CreateFixedScaledFrameBuffer(uint32_t width, uint32_t height, uint32_t logicalWidth, uint32_t logicalHeight);
+     void SetFrameBuffer(int fb, float noiseScale);
+     void CopyFrameBuffer(int fb_dst_id, int fb_src_id, bool copyOnce, bool* hasCopiedPtr);
+     void ResetFrameBuffer();
+diff --git a/src/fast/backends/gfx_opengl.cpp b/src/fast/backends/gfx_opengl.cpp
+index 0c1c3e9b..34bd5588 100644
+--- a/src/fast/backends/gfx_opengl.cpp
++++ b/src/fast/backends/gfx_opengl.cpp
+@@ -32,6 +32,30 @@
+ #endif
+ 
+ namespace Fast {
++#ifdef __ANDROID__
++// Keep transparent dashboard layers separate from the opaque game framebuffer.
++static int dashboardTargets[3] = {-1, -1, -1};
++static GLuint dashboardFbos[3] = {};
++static int DashboardSlot(int fb) {
++    if (fb < 0) return -1;
++    for (int i=0;i<3;++i) if (dashboardTargets[i]==fb) return i;
++    return -1;
++}
++void SetAlphaCaptureTarget(int slot, int id) {
++    dashboardTargets[slot] = id;
++    dashboardFbos[slot] = 0;
++}
++bool ReadAlphaCapture(int slot, int width, int height, uint8_t* pixels) {
++    const GLuint dashboardFbo = dashboardFbos[slot];
++    if (!dashboardFbo) return false;
++    GLint previous;
++    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, dashboardFbo);
++    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, previous);
++    return true;
++}
++#endif
+ int GfxRenderingAPIOGL::GetMaxTextureSize() {
+     GLint max_texture_size;
+     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
+@@ -876,6 +900,26 @@ void GfxRenderingAPIOGL::StartDrawToFramebuffer(int fb_id, float noise_scale) {
+         mCurrentNoiseScale = 1.0f / noise_scale;
+     }
+     glBindFramebuffer(GL_FRAMEBUFFER, fb.fbo);
++#ifdef __ANDROID__
++    if (const int slot = DashboardSlot(fb_id); slot >= 0) {
++        GLuint& dashboardFbo = dashboardFbos[slot];
++        if (dashboardFbo != fb.fbo) {
++            GLint previous;
++            glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
++            glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
++            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, fb.width, fb.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++            glBindTexture(GL_TEXTURE_2D, previous);
++            dashboardFbo = fb.fbo;
++        }
++        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
++        glClearColor(0,0,0,0);
++        glDisable(GL_SCISSOR_TEST);
++        glClear(GL_COLOR_BUFFER_BIT);
++        if (mLastScissorEnabled) glEnable(GL_SCISSOR_TEST);
++    } else if (DashboardSlot(mCurrentFrameBuffer) >= 0) {
++        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
++    }
++#endif
+     mCurrentFrameBuffer = fb_id;
+ }
+ 
+diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
+index 99256c76..44a3508d 100644
+--- a/src/fast/interpreter.cpp
++++ b/src/fast/interpreter.cpp
+@@ -2355,7 +2355,7 @@ void Interpreter::AdjustVIewportOrScissor(XYWidthHeight* area) {
+     } else {
+         area->y = mActiveFrameBuffer->second.orig_height - area->y;
+ 
+-        if (mActiveFrameBuffer->second.resize) {
++        if (mActiveFrameBuffer->second.resize || mActiveFrameBuffer->second.forceFixedAspect) {
+             area->width *= RATIO_X(mActiveFrameBuffer, mCurDimensions);
+             area->height *= RATIO_Y(mActiveFrameBuffer, mCurDimensions);
+             area->x *= RATIO_X(mActiveFrameBuffer, mCurDimensions);
+@@ -5149,6 +5149,7 @@ void Interpreter::StartFrame() {
+         mNativeDimensions.height != mPrevNativeDimensions.height) {
+ 
+         for (auto& fb : mFrameBuffers) {
++            if (!fb.second.resize && fb.second.forceFixedAspect) continue;
+             uint32_t width = fb.second.orig_width, height = fb.second.orig_height;
+             if (fb.second.resize) {
+                 AdjustWidthHeightForScale(width, height, fb.second.native_width, fb.second.native_height);
+@@ -5427,6 +5428,14 @@ int Interpreter::CreateFrameBuffer(uint32_t width, uint32_t height, uint32_t nat
+     return fb;
+ }
+ 
++int Interpreter::CreateFixedScaledFrameBuffer(uint32_t width, uint32_t height, uint32_t logicalWidth,
++                                             uint32_t logicalHeight) {
++    int fb = mRapi->CreateFramebuffer();
++    mRapi->UpdateFramebufferParameters(fb, width, height, 1, true, true, true, true);
++    mFrameBuffers[fb] = { logicalWidth, logicalHeight, width, height, logicalWidth, logicalHeight, false, true };
++    return fb;
++}
++
+ void Interpreter::SetFrameBuffer(int fb, float noiseScale) {
+     mRapi->StartDrawToFramebuffer(fb, noiseScale);
+     mRapi->ClearFramebuffer(false, true);

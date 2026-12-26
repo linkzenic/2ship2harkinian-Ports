@@ -1,0 +1,677 @@
+#include "DualScreen.h"
+#ifdef __ANDROID__
+#include "2s2h/BenPort.h"
+#include "ship/Context.h"
+#include "ship/window/gui/Gui.h"
+#include "ship/window/gui/GuiWindow.h"
+#include "fast/Fast3dWindow.h"
+#include "fast/interpreter.h"
+#include "fast/resource/type/Texture.h"
+#include "ship/resource/ResourceManager.h"
+#include "fast/backends/gfx_rendering_api.h"
+#include "libultraship/bridge/consolevariablebridge.h"
+#include <imgui.h>
+#include <jni.h>
+#include <array>
+#include <vector>
+#include <atomic>
+#include <mutex>
+#include <chrono>
+#include <tuple>
+#include <algorithm>
+extern "C" {
+#include "global.h"
+#include "z64ocarina.h"
+#include "z64bombers_notebook.h"
+Gfx* BombersNotebook_DrawDashboard(BombersNotebook*, Gfx*);
+int BombersNotebook_NavigateDashboard(BombersNotebook*, int, int);
+#include "interface/parameter_static/parameter_static.h"
+#include "archives/icon_item_static/icon_item_static_yar.h"
+void Interface_DrawClock(PlayState*);
+void DualScreen_TargetRects(s32* rects);
+extern TexturePtr sItemPageBgTextures[], sMaskPageBgTextures[], sQuestPageBgTextures[];
+extern s16 sQuestVtxRectLeft[], sQuestVtxRectTop[];
+extern u16 sMasksGivenOnMoonBits[];
+int MapDisp_DashboardFloors(PlayState*, int*);
+int MapDisp_DashboardDraw(PlayState*, int);
+}
+#include "2s2h/GameInteractor/GameInteractor.h"
+#include "HudEditor.h"
+
+namespace Fast {
+void SetAlphaCaptureTarget(int slot, int id);
+bool ReadAlphaCapture(int slot, int width, int height, uint8_t* pixels);
+}
+namespace {
+constexpr int Width = 320, Height = 240;
+constexpr int Scale = 4;
+std::atomic<bool> enabled{false}, surface{false};
+std::atomic<bool> focusRequested{false}, focused{false};
+std::atomic<int> page{0}, floorRequest{-1};
+std::atomic<int> dollYaw{0};
+std::atomic<bool> controller{false}, drain{false}, ready{false};
+std::mutex lock;
+struct Assignment { int slot = -1, target = -1, scene = -1, item = -1; };
+Assignment request;
+// The navigation view only needs the learned slots; native rendering reads the live ocarina table.
+constexpr int QuestFlags = 98, HeartPieces = 99, Songs = 100;
+std::atomic<int> songCursor{-1};
+std::array<jint, Songs+14> inventory{};
+BombersNotebook dashboardBook{};
+// The eight notebook rows normally have the opaque arena to themselves.
+static Gfx bookLists[2][8192];
+static unsigned bookBufferIndex;
+int bookX=-1, bookY=-1, bookFramebuffer=-1;
+std::array<jint, Width * Height * Scale * Scale> pixels{};
+std::array<uint16_t, Width * Height * Scale * Scale> raw{};
+int framebuffer = -1, mapFramebuffer = -1, dollFramebuffer = -1, clockFramebuffer = -1, sequence = 0;
+bool clockCaptured = false, pending = false, hudTarget = false;
+int capturedPage = 0, renderedPage = 0;
+bool drawMap = false, drawDoll = false, dungeonMap = false;
+std::array<uint8_t, Width * Height * Scale * Scale * 4> mapRaw{};
+
+auto Interpreter() {
+    auto window = std::dynamic_pointer_cast<Fast::Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow());
+    return window ? window->GetInterpreterWeak().lock() : nullptr;
+}
+}
+
+extern "C" void DualScreen_Update(PlayState* play) {
+    enabled = CVarGetInteger("gSettings.DualScreen.Enabled", 0) != 0;
+    if (!surface || !enabled) { focused = false; focusRequested = false; ready = false; return; }
+    bool safe = GET_PLAYER(play) && !IS_PAUSED(&play->pauseCtx) && !Play_InCsMode(play) &&
+                play->transitionTrigger == TRANS_TRIGGER_OFF && play->transitionMode == TRANS_MODE_OFF &&
+                play->msgCtx.msgLength == 0 && !GET_PLAYER(play)->actor.parent &&
+                !Ship::Context::GetRawInstance()->GetWindow()->GetGui()->GetMenuOrMenubarVisible();
+    if (!safe) { focusRequested = false; if (controller.exchange(false)) drain = true; }
+    std::lock_guard guard(lock);
+    // Focus authorizes assignments. Only controller navigation needs to suspend gameplay.
+    focused = safe && focusRequested && inventory[97] == page.load();
+    if (inventory[0] != play->sceneId) { floorRequest = -1; request = {}; }
+    inventory[83] = safe;
+    inventory[84] = CVarGetInteger("gSettings.DualScreen.ControllerShortcut", 0);
+    inventory[85] = CVarGetInteger("gSettings.DualScreen.LiveMap", 1);
+    inventory[86] = MapDisp_DashboardFloors(play, &inventory[88]);
+    inventory[87] = floorRequest;
+    inventory[94] = focused && controller;
+    inventory[0] = play->sceneId;
+    inventory[1] = ControllerHud_DpadEquipsEnabled() ? 7 : 3;
+    for (int i = 0; i < 48; ++i) inventory[i+2] = gSaveContext.save.saveInfo.inventory.items[i];
+    for (int i = 0; i < 24; ++i) {
+        const auto bit = sMasksGivenOnMoonBits[i];
+        if (gSaveContext.masksGivenOnMoon[bit >> 8] & (bit & 255)) inventory[26+i] = ITEM_NONE;
+    }
+    inventory[50] = gSaveContext.save.saveInfo.playerData.health;
+    inventory[51] = gSaveContext.save.saveInfo.playerData.healthCapacity;
+    inventory[52] = gSaveContext.save.saveInfo.playerData.rupees;
+    inventory[53] = gSaveContext.save.saveInfo.playerData.isMagicAcquired;
+    if (page == 4 && safe && CHECK_QUEST_ITEM(QUEST_BOMBERS_NOTEBOOK)) {
+        inventory[112]=BombersNotebook_NavigateDashboard(&dashboardBook,bookX,bookY);
+        inventory[113]=dashboardBook.cursorPage;
+    } else inventory[112]=-1;
+    bookX=bookY=-1;
+    if (page == 3 || page == 4) {
+        inventory[QuestFlags] = GET_SAVE_INVENTORY_QUEST_ITEMS;
+        inventory[HeartPieces] = (GET_SAVE_INVENTORY_QUEST_ITEMS >> QUEST_HEART_PIECE_COUNT) & 15;
+        for (int i=0; i<12; ++i) {
+            bool intro = i == OCARINA_SONG_GORON_LULLABY && !CHECK_QUEST_ITEM(QUEST_SONG_LULLABY) &&
+                         CHECK_QUEST_ITEM(QUEST_SONG_LULLABY_INTRO);
+            inventory[Songs+i] = intro ? OCARINA_SONG_GORON_LULLABY_INTRO :
+                                 CHECK_QUEST_ITEM(QUEST_SONG_SONATA+i) ? i : -1;
+        }
+    }
+    auto r = request;
+    request = {};
+    if (r.slot >= 0) inventory[54] = -1;
+    if (!enabled || !surface || r.slot < 0 || r.slot >= 48 || r.target < 0 || r.target >= inventory[1] ||
+        inventory[97] != (r.slot < 24 ? 1 : 2) || r.scene != play->sceneId || r.item != inventory[r.slot+2] || r.item == ITEM_NONE || !safe || !focused ||
+        IS_PAUSED(&play->pauseCtx) || Play_InCsMode(play) || play->transitionTrigger != TRANS_TRIGGER_OFF ||
+        play->transitionMode != TRANS_MODE_OFF || play->msgCtx.msgLength != 0 ||
+        GET_PLAYER(play)->actor.parent || Ship::Context::GetRawInstance()->GetWindow()->GetGui()->GetMenuOrMenubarVisible())
+        return;
+    // These enhancements have their own equip transactions; use the native pause menu for them.
+    if (CVarGetInteger("gEnhancements.Equipment.BombArrows", 0) ||
+        CVarGetInteger("gEnhancements.Songs.SongItems", 0)) return;
+    ItemId itemId = static_cast<ItemId>(r.item);
+    if (r.item >= 114 || GET_PLAYER_FORM >= PLAYER_FORM_MAX || GameInteractor_Should(VB_ITEM_BE_RESTRICTED,
+            !gPlayerFormItemRestrictions[GET_PLAYER_FORM][r.item], &itemId)) return;
+    if (r.target >= 3) {
+        constexpr unsigned buttons[] = { BTN_DRIGHT, BTN_DLEFT, BTN_DDOWN, BTN_DUP };
+        if (!(BTN_DPAD_EQUIP & buttons[r.target-3])) return;
+    }
+    if (r.item == ITEM_ARROW_FIRE || r.item == ITEM_ARROW_ICE || r.item == ITEM_ARROW_LIGHT) {
+        if (inventory[SLOT_BOW+2] != ITEM_BOW) return;
+        r.item = ITEM_BOW_FIRE + (r.item == ITEM_ARROW_FIRE ? 0 : r.item == ITEM_ARROW_ICE ? 1 : 2);
+        r.slot = SLOT_BOW;
+    }
+    auto item = [](int b) -> u8& {
+        if (b < 3) return BUTTON_ITEM_EQUIP(0, b+1);
+        return DPAD_BUTTON_ITEM_EQUIP(0, b-3);
+    };
+    auto slot = [](int b) -> u8& {
+        if (b < 3) return C_SLOT_EQUIP(0, b+1);
+        return DPAD_SLOT_EQUIP(0, b-3);
+    };
+    auto refresh = [&](int b) {
+        if (item(b) == ITEM_NONE) return;
+        if (b < 3) Interface_LoadItemIconImpl(play, b+1);
+        else Interface_Dpad_LoadItemIconImpl(play, b-3);
+    };
+    const int worn = Player_GetCurMaskItemId(play);
+    constexpr int forms[] = { ITEM_MASK_FIERCE_DEITY, ITEM_MASK_GORON, ITEM_MASK_ZORA, ITEM_MASK_DEKU, ITEM_NONE };
+    const int transformation = forms[GET_PLAYER_FORM];
+    auto protectedItem = [&](int id) {
+        return id != ITEM_NONE && (id == worn || id == transformation);
+    };
+    if (protectedItem(item(r.target)) || protectedItem(r.item)) return;
+    for (int b = 0; b < inventory[1]; ++b) {
+        if (b != r.target && slot(b) == r.slot) {
+            item(b) = item(r.target);
+            slot(b) = slot(r.target);
+            refresh(b);
+        }
+    }
+    item(r.target) = r.item;
+    slot(r.target) = r.slot;
+    refresh(r.target);
+    inventory[54] = 1;
+}
+extern "C" int DualScreen_Paused() {
+    return enabled && surface && focused && controller;
+}
+extern "C" int DualScreen_HudTarget() { return hudTarget; }
+
+extern "C" int DualScreen_HideTop() {
+    return surface && ready && enabled && gPlayState && !IS_PAUSED(&gPlayState->pauseCtx) && !Play_InCsMode(gPlayState) && !CVarGetInteger("gSettings.DualScreen.ShowTopHud", 0);
+}
+extern "C" int DualScreen_BlockInput(int neutral) {
+    if (controller && focusRequested && surface && enabled) return 1;
+    if (!drain) return 0;
+    if (neutral) drain = false;
+    return 1;
+}
+extern "C" void DualScreen_ResetSession() {
+    focused = false;
+    focusRequested = false;
+    if (controller.exchange(false)) drain = true;
+    ready = false;
+    floorRequest = -1;
+    BombersNotebook_Init(&dashboardBook);
+    bookX=bookY=-1;
+    page = 0;
+    dollYaw = 0;
+    songCursor = -1;
+    std::lock_guard guard(lock);
+    request = {};
+    int session = inventory[95]+1;
+    inventory.fill(0);
+    inventory[95] = session;
+    inventory[97] = -1;
+    inventory[0] = -1;
+    sequence = 0;
+}
+extern "C" void Player_DrawDashboardDoll(PlayState*, int);
+extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_rotate(JNIEnv*, jclass, jint delta) {
+    dollYaw.fetch_add(delta);
+}
+// Route the existing clock draw once, including the 3DS enhancement and final hours.
+extern "C" void DualScreen_DrawClock(PlayState* play) {
+    const bool mirror = !DualScreen_HideTop();
+    if ((!pending && mirror) || clockFramebuffer < 0) {
+        Interface_DrawClock(play);
+        return;
+    }
+    Gfx* branch;
+    OPEN_DISPS(play->state.gfxCtx);
+    gsSPSetFB(OVERLAY_DISP++, clockFramebuffer);
+    branch = OVERLAY_DISP++;
+    CLOSE_DISPS(play->state.gfxCtx);
+    hudTarget = true;
+    DualScreen_ResetView(play);
+    // Reuse the emitted commands when mirroring. Calling the clock twice would
+    // advance its animation and final-hours state twice in one game frame.
+    Interface_DrawClock(play);
+    {
+        OPEN_DISPS(play->state.gfxCtx);
+        gSPEndDisplayList(OVERLAY_DISP++);
+        Graph_BranchDlist(branch, OVERLAY_DISP);
+        gSPDisplayList(OVERLAY_DISP++, branch + 1);
+        gsSPResetFB(OVERLAY_DISP++);
+        CLOSE_DISPS(play->state.gfxCtx);
+    }
+    hudTarget = false;
+    DualScreen_ResetView(play);
+    if (mirror) {
+        OPEN_DISPS(play->state.gfxCtx);
+        gSPDisplayList(OVERLAY_DISP++, branch + 1);
+        CLOSE_DISPS(play->state.gfxCtx);
+    }
+    clockCaptured = true;
+}
+
+// The native pause menu uses a centered coordinate system. Draw its learned
+// notes and ocarina prompts without starting playback or opening the pause overlay.
+static void DashboardSongs(PlayState* play) {
+    static const u8 colors[][3] = {
+        {150,255,100}, {255,80,40}, {100,150,255}, {255,160,0}, {255,100,255}, {255,240,100},
+        {255,255,255}, {255,255,255}, {255,255,255}, {255,255,255}, {255,255,255}, {255,255,255}
+    };
+    static const char* buttons[] = {gOcarinaATex,gOcarinaCDownTex,gOcarinaCRightTex,gOcarinaCLeftTex,gOcarinaCUpTex};
+    static const int pitchY[] = {62,56,49,46,41};
+    int cursor = songCursor.load();
+    if (cursor<0 || cursor>=12 || inventory[Songs+cursor]<0) {
+        cursor = -1;
+        for (int i=0;i<12;i++) if (inventory[Songs+i]>=0) { cursor=i; break; }
+    }
+    OPEN_DISPS(play->state.gfxCtx);
+    gDPPipeSync(OVERLAY_DISP++);
+    gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
+    gDPSetEnvColor(OVERLAY_DISP++,0,0,0,255);
+    if (inventory[HeartPieces] > 0 && inventory[HeartPieces] < 4) {
+        const int x=192+sQuestVtxRectLeft[QUEST_HEART_PIECE], y=162-sQuestVtxRectTop[QUEST_HEART_PIECE];
+        gDPSetPrimColor(OVERLAY_DISP++,0,0,255,80,80,255);
+        gDPLoadTextureBlock(OVERLAY_DISP++,gItemIcons[0x7A+inventory[HeartPieces]],G_IM_FMT_IA,G_IM_SIZ_8b,48,48,0,
+                            G_TX_CLAMP,G_TX_CLAMP,0,0,0,0);
+        gSPWideTextureRectangle(OVERLAY_DISP++,x*4,y*4,(x+44)*4,(y+44)*4,G_TX_RENDERTILE,
+                                0,0,(48<<10)/44,(48<<10)/44);
+        gDPPipeSync(OVERLAY_DISP++);
+    }
+    gDPLoadTextureBlock(OVERLAY_DISP++,gItemIconSongNoteTex,G_IM_FMT_IA,G_IM_SIZ_8b,16,24,0,
+                        G_TX_CLAMP,G_TX_CLAMP,0,0,0,0);
+    for (int i=0;i<12;i++) {
+        if (inventory[Songs+i]<0) continue;
+        int slot=QUEST_SONG_SONATA+i, margin=cursor==i?0:2;
+        int x=190+sQuestVtxRectLeft[slot]+margin, y=160-sQuestVtxRectTop[slot]+margin;
+        int w=16-2*margin, h=24-2*margin;
+        gDPPipeSync(OVERLAY_DISP++);
+        gDPSetPrimColor(OVERLAY_DISP++,0,0,colors[i][0],colors[i][1],colors[i][2],255);
+        gSPWideTextureRectangle(OVERLAY_DISP++,x*4,y*4,(x+w)*4,(y+h)*4,G_TX_RENDERTILE,0,0,(16<<10)/w,(24<<10)/h);
+    }
+    if (cursor>=0) {
+        const auto& song = gOcarinaSongButtons[inventory[Songs+cursor]];
+        for (int i=0;i<std::min<int>(8,song.numButtons);++i) {
+            const int button=song.buttonIndex[i];
+            if (button<0 || button>=5) continue;
+            int x=92+i*12, y=160+pitchY[button];
+            gDPPipeSync(OVERLAY_DISP++);
+            if (button==OCARINA_BTN_A) {
+                gDPSetPrimColor(OVERLAY_DISP++,0,0,80,150,255,200);
+            } else {
+                gDPSetPrimColor(OVERLAY_DISP++,0,0,255,255,50,200);
+            }
+            gDPLoadTextureBlock(OVERLAY_DISP++,buttons[button],G_IM_FMT_IA,G_IM_SIZ_8b,16,16,0,
+                                G_TX_CLAMP,G_TX_CLAMP,0,0,0,0);
+            gSPWideTextureRectangle(OVERLAY_DISP++,x*4,y*4,(x+12)*4,(y+12)*4,G_TX_RENDERTILE,
+                                    0,0,(16<<10)/12,(16<<10)/12);
+        }
+    }
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
+extern "C" void DualScreen_Draw(PlayState* play) {
+    clockCaptured = false;
+    pending = false;
+    enabled = CVarGetInteger("gSettings.DualScreen.Enabled", 0) != 0;
+    if (!enabled || !surface || IS_PAUSED(&play->pauseCtx) || Play_InCsMode(play)) return;
+    static auto nextCapture = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now < nextCapture && page == capturedPage && ready) { pending = false; return; }
+    nextCapture = now + std::chrono::milliseconds(49);
+    auto renderer = Interpreter();
+    if (!renderer) return;
+    if (framebuffer < 0) {
+        framebuffer = renderer->CreateFixedScaledFrameBuffer(Width*Scale, Height*Scale, Width, Height);
+        mapFramebuffer = renderer->CreateFixedScaledFrameBuffer(Width*Scale, Height*Scale, Width, Height);
+        clockFramebuffer = renderer->CreateFixedScaledFrameBuffer(Width*2, Height*2, Width, Height);
+        dollFramebuffer = renderer->CreateFixedScaledFrameBuffer(Width*2, Height*2, Width, Height);
+        Fast::SetAlphaCaptureTarget(2, dollFramebuffer);
+        Fast::SetAlphaCaptureTarget(0, mapFramebuffer);
+        Fast::SetAlphaCaptureTarget(1, clockFramebuffer);
+    }
+    hudTarget = true;
+    const int selected = page.load();
+    renderedPage = selected;
+    capturedPage = selected;
+    drawMap = selected == 0 && CVarGetInteger("gSettings.DualScreen.LiveMap", 1);
+    drawDoll = selected == 0 && GET_PLAYER(play) && inventory[83];
+    dungeonMap = drawMap && inventory[86] >= 0;
+    if (drawMap) {
+        OPEN_DISPS(play->state.gfxCtx);
+        gsSPSetFB(OVERLAY_DISP++, mapFramebuffer);
+        gSPViewport(OVERLAY_DISP++, &play->interfaceCtx.view.vp);
+        gDPSetScissor(OVERLAY_DISP++, G_SC_NON_INTERLACE, 0, 0, Width, Height);
+        gDPPipeSync(OVERLAY_DISP++);
+        Gfx_SetupDL39_Overlay(play->state.gfxCtx);
+        CLOSE_DISPS(play->state.gfxCtx);
+        if (!MapDisp_DashboardDraw(play, floorRequest)) Map_DrawMinimap(play);
+    }
+    if (drawDoll) {
+        OPEN_DISPS(play->state.gfxCtx);
+        gsSPSetFB(OVERLAY_DISP++, dollFramebuffer);
+        CLOSE_DISPS(play->state.gfxCtx);
+        Player_DrawDashboardDoll(play, dollYaw.load());
+    }
+    OPEN_DISPS(play->state.gfxCtx);
+    gsSPSetFB(OVERLAY_DISP++, framebuffer);
+    gSPViewport(OVERLAY_DISP++, &play->interfaceCtx.view.vp);
+    gDPSetScissor(OVERLAY_DISP++, G_SC_NON_INTERLACE, 0, 0, Width, Height);
+    gDPPipeSync(OVERLAY_DISP++);
+    gDPSetCycleType(OVERLAY_DISP++, G_CYC_FILL);
+    gDPSetFillColor(OVERLAY_DISP++, 0x10851085);
+    gDPFillRectangle(OVERLAY_DISP++, 0, 0, Width-1, Height-1);
+    gDPPipeSync(OVERLAY_DISP++);
+    Gfx_SetupDL39_Overlay(play->state.gfxCtx);
+    CLOSE_DISPS(play->state.gfxCtx);
+
+    DualScreen_DrawHud(play);
+    if (selected == 4 && CHECK_QUEST_ITEM(QUEST_BOMBERS_NOTEBOOK)) {
+        if (bookFramebuffer < 0)
+            bookFramebuffer=renderer->CreateFixedScaledFrameBuffer(Width*Scale,Height*Scale,640,480);
+        OPEN_DISPS(play->state.gfxCtx);
+        gsSPSetFB(OVERLAY_DISP++,bookFramebuffer);
+        gDPSetScissor(OVERLAY_DISP++,G_SC_NON_INTERLACE,0,0,640,480);
+        Gfx* list=bookLists[bookBufferIndex++ & 1];
+        Gfx* end=BombersNotebook_DrawDashboard(&dashboardBook,list);
+        gSPEndDisplayList(end++);
+        gSPDisplayList(OVERLAY_DISP++,list);
+        CLOSE_DISPS(play->state.gfxCtx);
+    }
+    if (selected == 3) DashboardSongs(play);
+    DualScreen_ResetView(play);
+    {
+        std::lock_guard guard(lock);
+        DualScreen_TargetRects(inventory.data()+55);
+        inventory[96] = ControllerHud_GetStyle();
+    }
+    {
+        OPEN_DISPS(play->state.gfxCtx);
+        gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
+        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255, 255);
+        const int sword = GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD);
+        const int shield = GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SHIELD);
+        const int quiver = GET_CUR_UPG_VALUE(UPG_QUIVER), bag = GET_CUR_UPG_VALUE(UPG_BOMB_BAG);
+        for (int i = 0; selected != 4 && i < ((selected == 0 || selected == 3) ? 5 : 24); ++i) {
+            int item = selected == 0 ? (i == 0 ? (sword > 0 && sword < EQUIP_VALUE_SWORD_DIETY ? ITEM_SWORD_KOKIRI + sword - 1 : ITEM_NONE)
+                                               : (shield > 0 && shield < EQUIP_VALUE_SHIELD_MAX ? ITEM_SHIELD_HERO + shield - 1 : ITEM_NONE))
+                                     : inventory[2 + i + (selected == 2 ? 24 : 0)];
+            // Match the native 6x4 grid: 32-unit cells, two units of inset per edge.
+            int x = 66 + i % 6 * 32, y = 104 + i / 6 * 32;
+            int size = selected == 0 ? 22 : 28;
+            if (selected == 0) {
+                x = 63;
+                y = 109 + i*23;
+                if (i == 2) item = quiver && quiver <= 3 ? ITEM_QUIVER_30 + quiver - 1 : ITEM_NONE;
+                if (i == 3) item = bag && bag <= 3 ? ITEM_BOMB_BAG_20 + bag - 1 : ITEM_NONE;
+                if (i == 4) item = ITEM_WALLET_DEFAULT + std::min<int>(2,GET_CUR_UPG_VALUE(UPG_WALLET));
+            } else if (selected == 3) {
+                // Use the actual quest icons; the last slot is the Bombers' Notebook.
+                item = i < 4 ? (CHECK_QUEST_ITEM(QUEST_REMAINS_ODOLWA+i) ? ITEM_REMAINS_ODOLWA+i : ITEM_NONE)
+                             : (CHECK_QUEST_ITEM(QUEST_BOMBERS_NOTEBOOK) ? ITEM_BOMBERS_NOTEBOOK : ITEM_NONE);
+                int slot = i < 4 ? i : QUEST_BOMBERS_NOTEBOOK;
+                size = i < 4 ? 32 : 28;
+                x = 160+sQuestVtxRectLeft[slot]+(i<4?0:2);
+                y = 160-sQuestVtxRectTop[slot]+(i<4?0:2);
+            }
+            if (item < 0 || item >= 131 || !gItemIcons[item]) continue;
+            gDPPipeSync(OVERLAY_DISP++);
+            x += 30;
+            gDPLoadTextureBlock(OVERLAY_DISP++, gItemIcons[item], G_IM_FMT_RGBA, G_IM_SIZ_32b, 32, 32,
+                                0, G_TX_CLAMP, G_TX_CLAMP, 0, 0, 0, 0);
+            gSPWideTextureRectangle(OVERLAY_DISP++, x*4, y*4, (x+size)*4, (y+size)*4, G_TX_RENDERTILE,
+                                    0, 0, (32<<10)/size, (32<<10)/size);
+        }
+        CLOSE_DISPS(play->state.gfxCtx);
+    }
+    {
+        OPEN_DISPS(play->state.gfxCtx);
+        gsSPResetFB(OVERLAY_DISP++);
+        CLOSE_DISPS(play->state.gfxCtx);
+    }
+    hudTarget = false;
+    DualScreen_ResetView(play);
+    pending = true;
+}
+
+// Decode the pause frame outside the pause overlay's display lists. HD packs can
+// retain the IA8 texture ID while supplying raw RGBA pixels at a larger size.
+static void DashboardPaper(int selected) {
+    constexpr int width = 240 * Scale, height = 160 * Scale;
+    static std::array<uint16_t, width * height> sheet{};
+    static int last = -1;
+    const int key = selected + (Ship::Context::GetRawInstance()->GetResourceManager()->IsAltAssetsEnabled() ? 4 : 0);
+    if (key != last) {
+        auto* tiles = selected == 3 ? sQuestPageBgTextures :
+                      selected == 2 ? sMaskPageBgTextures : sItemPageBgTextures;
+        auto manager = Ship::Context::GetRawInstance()->GetResourceManager();
+        sheet.fill(0x0001);
+        for (int i = 0; i < 15; ++i) {
+            if (!tiles[i]) continue;
+            const char* path = static_cast<const char*>(tiles[i]);
+            if (std::string_view(path).starts_with("__OTR__")) path += 7;
+            std::shared_ptr<Fast::Texture> tex;
+            bool rgba = false;
+            for (bool exact : {false, true}) {
+                tex = std::dynamic_pointer_cast<Fast::Texture>(manager->LoadResource(std::string(path), exact));
+                if (!tex || !tex->ImageData || !tex->Width || !tex->Height) continue;
+                size_t count = size_t(tex->Width) * tex->Height;
+                rgba = tex->Type == Fast::TextureType::RGBA32bpp ||
+                       (tex->Flags & (TEX_FLAG_LOAD_AS_RAW | TEX_FLAG_LOAD_AS_IMG));
+                if (rgba ? tex->ImageDataSize == count * 4 :
+                           tex->Type == Fast::TextureType::GrayscaleAlpha8bpp && tex->ImageDataSize == count) break;
+                tex.reset();
+            }
+            if (!tex || !tex->ImageData || !tex->Width || !tex->Height) continue;
+            constexpr int tw = 80 * Scale, th = 32 * Scale;
+            for (int y = 0; y < th; ++y) for (int x = 0; x < tw; ++x) {
+                int px = i/5*tw+x, py = i%5*th+y;
+                size_t index = ((2*y+1)*tex->Height/(2*th))*tex->Width + (2*x+1)*tex->Width/(2*tw);
+                const auto* src = tex->ImageData + index*(rgba ? 4 : 1);
+                int alpha = rgba ? src[3] : (src[0]&15)*17;
+                auto channel = [&](int c, int tint, int bg) {
+                    int value = (rgba ? src[c] : (src[0] >> 4)*17)*tint/255;
+                    return (value*alpha + bg*(255-alpha))/255 >> 3;
+                };
+                sheet[py*width+px] = (channel(0,235,61)<<11) | (channel(1,210,53)<<6) |
+                                     (channel(2,154,35)<<1) | 1;
+            }
+        }
+        if (selected == 0) {
+            // Reuse the Items rail at native width, extending only its middle so
+            // both end caps stay intact. Sample the empty interior before clearing it.
+            constexpr int railWidth = 20*Scale, railHeight = 86*Scale;
+            std::vector<uint16_t> rail(railWidth*railHeight);
+            for (int y=0; y<railHeight; ++y)
+                std::copy_n(sheet.data()+(25*Scale+y)*width+190*Scale,railWidth,rail.data()+y*railWidth);
+            const auto background = sheet[80*Scale*width+120*Scale];
+            for (int y=20*Scale; y<148*Scale; ++y) {
+                auto* row = sheet.data()+y*width;
+                std::fill(row+12*Scale,row+228*Scale,background);
+                if (selected == 0) {
+                    constexpr int top = 28*Scale, heightPx = 116*Scale;
+                    const int dy = y-top;
+                    if (dy<0 || dy>=heightPx) continue;
+                    const int cap = 10*Scale;
+                    const int sy = dy<cap ? dy : dy>=heightPx-cap ? railHeight-(heightPx-dy) :
+                                   cap+(dy-cap)*(railHeight-2*cap)/(heightPx-2*cap);
+                    std::copy_n(rail.data()+sy*railWidth,railWidth,row+24*Scale);
+                }
+            }
+            // The title spans three archive sections. Mirror an unlettered stretch
+            // of the top rail across the opening rather than masking the middle tile.
+            for (int y=0; y<20*Scale; ++y) {
+                auto* row=sheet.data()+y*width;
+                for (int x=52*Scale; x<188*Scale; ++x) {
+                    int phase=(x-52*Scale)%(48*Scale);
+                    row[x]=row[28*Scale+(phase<24*Scale ? 24*Scale-1-phase : phase-24*Scale)];
+                }
+            }
+        }
+        last = key;
+    }
+    const auto clear = raw[0];
+    for (int y = 0; y < height; ++y) {
+        auto* dst = raw.data()+(y+80*Scale)*Width*Scale+70*Scale;
+        const auto* row = sheet.data()+y*width;
+        for (int x=0; x<width; ++x) if (dst[x]==clear) dst[x]=row[x];
+    }
+}
+
+extern "C" void DualScreen_Publish() {
+    if (!pending) return;
+    pending = false;
+    if (!surface || !enabled) return;
+    auto renderer = Interpreter();
+    if (!renderer) return;
+    renderer->GetCurrentRenderingAPI()->ReadFramebufferToCPU(framebuffer, Width*Scale, Height*Scale, raw.data());
+    if (capturedPage != 4) DashboardPaper(capturedPage);
+    // Composite the live map and the player independently; a missing map must not hide Link.
+    for (int layer=0; layer<2; ++layer) {
+        const bool doll = layer == 1;
+        if (doll ? !drawDoll : !drawMap) continue;
+        const int resolution = doll ? 2 : Scale;
+        const int w=Width*resolution, h=Height*resolution;
+        if (!Fast::ReadAlphaCapture(doll ? 2 : 0, w, h, mapRaw.data())) continue;
+
+        int l=w, t=h, r=0, b=0;
+        for (int y=0; y<h; ++y) for(int x=0; x<w; ++x) if (mapRaw[(y*w+x)*4+3] > 8) {
+            l=std::min(l,x); t=std::min(t,y); r=std::max(r,x+1); b=std::max(b,y+1);
+        }
+        if (r>l && b>t) {
+            const bool dungeon = !doll && dungeonMap;
+            const int centerX = doll ? 152 : dungeon ? 231 : 246;
+            const float fit = std::min((doll ? 60.f : dungeon ? 78.f : 108.f)*Scale/(r-l),
+                                       (doll ? 106.f : 116.f)*Scale/(b-t));
+            const int dw = (r-l)*fit, dh=(b-t)*fit;
+            for(int y=0;y<dh;++y) for(int x=0;x<dw;++x) {
+                const auto* src = &mapRaw[((t+y*(b-t)/dh)*w+l+x*(r-l)/dw)*4];
+                if (!src[3]) continue;
+                auto& dst = raw[((doll ? 169 : 166)*Scale-dh/2+y)*Width*Scale+centerX*Scale-dw/2+x];
+                auto blend = [&](int c, int shift) {
+                    int base = ((dst >> shift) & 31) * 255 / 31;
+                    return std::min(255, src[c] + (255-src[3])*base/255) >> 3;
+                };
+                dst = (blend(0,11)<<11) | (blend(1,6)<<6) | (blend(2,1)<<1) | 1;
+            }
+        }
+    }
+    // Use the empty strip above the page. Fit the visible artwork, not the full 320x240 view.
+    // Pack the status rows above the clock strip. The double-length magic bar
+    // extends past x=91, so sampling the clock from the original HUD repeats its tip.
+    constexpr int stride = Width * Scale;
+    for (int y=0; y<38*Scale; ++y)
+        std::copy_n(raw.data()+(y+16*Scale)*stride,150*Scale,raw.data()+y*stride);
+    for (int y=42*Scale; y<80*Scale; ++y)
+        std::fill_n(raw.data()+y*stride+91*Scale,138*Scale,raw[0]);
+    if (clockCaptured && Fast::ReadAlphaCapture(1, Width*2, Height*2, mapRaw.data())) {
+        constexpr int w = Width*2, h = Height*2;
+        int l=w, t=h, r=0, b=0;
+        for (int y=0;y<h;++y) for (int x=0;x<w;++x) if (mapRaw[4*(y*w+x)+3]>8) {
+            l=std::min(l,x); t=std::min(t,y); r=std::max(r,x+1); b=std::max(b,y+1);
+        }
+        if (r>l && b>t) {
+            const float fit = std::min(137.f*Scale/(r-l), 38.f*Scale/(b-t));
+            const int dw=(r-l)*fit, dh=(b-t)*fit;
+            for (int y=0;y<dh;++y) for (int x=0;x<dw;++x) {
+                const auto* src=&mapRaw[4*((t+y*(b-t)/dh)*w+l+x*(r-l)/dw)];
+                if (!src[3]) continue;
+                // The lower display aligns this strip's bottom edge with the page border.
+                auto& dst=raw[(80*Scale-dh+y)*Width*Scale+160*Scale-dw/2+x];
+                auto component=[&](int c) { return std::min(255,src[c]+(255-src[3])*16/255)>>3; };
+                dst=(component(0)<<11)|(component(1)<<6)|(component(2)<<1)|1;
+            }
+        }
+    }
+    std::lock_guard guard(lock);
+    // Read the native page after HUD composition so neither capture overwrites the other.
+    if (capturedPage==4 && bookFramebuffer>=0)
+        renderer->GetCurrentRenderingAPI()->ReadFramebufferToCPU(bookFramebuffer,Width*Scale,Height*Scale,raw.data());
+    for (size_t i = 0; i < pixels.size(); ++i) {
+        uint16_t p = raw[i];
+        pixels[i] = 0xff000000u | (((p >> 11) & 31) * 255 / 31 << 16) |
+                    (((p >> 6) & 31) * 255 / 31 << 8) | (((p >> 1) & 31) * 255 / 31);
+    }
+    // The scaled face buttons extend into the clock's destination. Only overlay
+    // the clock artwork, never the unused background of its capture rectangle.
+    for (int y=42*Scale; y<80*Scale; ++y) {
+        for (int x=91*Scale; x<229*Scale; ++x) {
+            const int index=y*stride+x;
+            if (capturedPage!=4 && raw[index]==raw[0]) pixels[index]=0;
+        }
+    }
+    inventory[97] = renderedPage;
+    ++sequence;
+    ready = true;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_com_twoshipfork_mm_DualScreen_enabled(JNIEnv*, jclass) {
+    return enabled.load();
+}
+extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_surface(JNIEnv*, jclass, jboolean ready) {
+    surface = ready;
+    if (!ready) DualScreen_ResetSession();
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_com_twoshipfork_mm_DualScreen_focused(JNIEnv*, jclass) {
+    return focused.load();
+}
+extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_focus(JNIEnv*, jclass, jboolean value, jboolean pad) {
+    if (controller.exchange(value && pad) && (!value || !pad)) drain = true;
+    focusRequested = value;
+    if (!value) focused = false;
+}
+extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_floor(JNIEnv*, jclass, jint slot) {
+    if (slot >= -1 && slot < 6) floorRequest = slot;
+}
+extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_state(JNIEnv* env, jclass, jintArray out) {
+    std::lock_guard guard(lock);
+    if (env->GetArrayLength(out) == inventory.size()) env->SetIntArrayRegion(out, 0, inventory.size(), inventory.data());
+}
+extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_assign(JNIEnv*, jclass, jint slot, jint target,
+                                                                         jint scene, jint item) {
+    std::lock_guard guard(lock);
+    request = {slot, target, scene, item};
+    inventory[54] = 0;
+}
+extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_bookInput(JNIEnv*, jclass, jint x, jint y) {
+    std::lock_guard guard(lock);
+    if (page==4 && inventory[97]==4 && inventory[83]) { bookX=x; bookY=y; }
+}
+extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_songSlot(JNIEnv*, jclass, jint index) {
+    if (index >= -1 && index < 12) songCursor = index;
+}
+extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_page(JNIEnv*, jclass, jint selected) {
+    if (selected >= 0 && selected < 5) page = selected;
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_twoshipfork_mm_DualScreen_frame(JNIEnv* env, jclass, jintArray array,
+                                                                         jint previous) {
+    std::lock_guard guard(lock);
+    if (sequence && sequence != previous && env->GetArrayLength(array) == pixels.size())
+        env->SetIntArrayRegion(array, 0, pixels.size(), pixels.data());
+    return sequence;
+}
+
+void DrawDualScreenOptions() {
+    bool value = CVarGetInteger("gSettings.DualScreen.Enabled", 0);
+    if (ImGui::Checkbox("Enable Dual Screen", &value)) {
+        CVarSetInteger("gSettings.DualScreen.Enabled", value);
+        enabled = value;
+        Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
+    }
+    ImGui::TextWrapped("Show Map, Items, Masks and Quest on a connected secondary display.");
+    for (auto [key, label, fallback] : { std::tuple{"gSettings.DualScreen.ShowTopHud", "Show HUD on top screen", 0},
+                                         std::tuple{"gSettings.DualScreen.LiveMap", "Show live map", 1},
+                                         std::tuple{"gSettings.DualScreen.ControllerShortcut", "Use L3 for lower screen", 0} }) {
+        bool checked = CVarGetInteger(key, fallback);
+        if (ImGui::Checkbox(label, &checked)) {
+            CVarSetInteger(key, checked);
+            Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
+        }
+    }
+    ImGui::BeginDisabled(!surface || !enabled);
+    if (ImGui::Button("Navigate Lower Screen")) {
+        if (auto menu = Ship::Context::GetRawInstance()->GetWindow()->GetGui()->GetMenu()) menu->Hide();
+        controller = focusRequested = true;
+    }
+    ImGui::EndDisabled();
+    ImGui::TextWrapped("Use L/R to select a tab, D-pad to choose an item, A to assign, and B to return to gameplay.");
+}
+#endif

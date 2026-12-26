@@ -2173,6 +2173,54 @@ void MapDisp_DrawDungeonMap(PlayState* play) {
     }
 }
 
+#ifdef __ANDROID__
+// Reuse the pause map's room, exit and compass lists. Never advance the real pause cursor.
+int MapDisp_DashboardFloors(PlayState* play, int* labels) {
+    memset(labels, 0, 6 * sizeof(int));
+    if (!Map_IsInDungeonOrBossScene(play) || Map_IsInBossScene(play) || !sMapDisp.mapDataScene ||
+        !sMapDisp.roomStoreyList || !sMapDisp.storeyYList || !sSceneNumRooms || sSceneNumRooms > ROOM_MAX ||
+        sMapDisp.numStoreys <= 0 || sMapDisp.numStoreys > 5 || gSaveContext.mapIndex > 4) return -1;
+    int current = MapDisp_GetPlayerStorey(GET_PLAYER(play)->actor.world.pos.y);
+    for (int i = 0; i < sMapDisp.numStoreys; ++i) {
+        if (MapDisp_IsValidStorey(i) && (current == i || CHECK_DUNGEON_ITEM(DUNGEON_MAP, gSaveContext.mapIndex) ||
+            GET_DUNGEON_FLOOR_VISITED(Play_GetOriginalSceneId(play->sceneId), 4 - i))) {
+            int n = sMapDisp.bottomStorey + i;
+            labels[i] = n >= 0 ? n + 1 : n;
+        }
+    }
+    return current;
+}
+
+int MapDisp_DashboardDraw(PlayState* play, int requested) {
+    int labels[6];
+    int current = MapDisp_DashboardFloors(play, labels);
+    if (current < 0 || current >= 6 || !labels[current]) return 0;
+    int selected = requested >= 0 && requested < 6 && labels[requested] ? requested : current;
+    PauseDungeonMap saved = sPauseDungeonMap;
+    const s16 oldFloor = sMapDisp.pauseMapCurStorey;
+    const u16 oldAlpha = play->pauseCtx.alpha;
+    MapDisp_AllocDungeonMap(play, NULL);
+    sMapDisp.pauseMapCurStorey = selected;
+    play->pauseCtx.alpha = 255;
+    OPEN_DISPS(play->state.gfxCtx);
+    Gfx* branch = POLY_OPA_DISP++;
+    gSPDisplayList(OVERLAY_DISP++, branch + 1);
+    MapDisp_DrawRooms(play, 100, 70, 120, 100, 1.0f / 80, gSaveContext.mapIndex);
+    MapDisp_DrawRoomExits(play, 100, 70, 120, 100, 1.0f / 80, gSaveContext.mapIndex);
+    MapDisp_DrawBossIcon(play, 100, 70, 120, 100, 1.0f / 80, gSaveContext.mapIndex);
+    if (CHECK_DUNGEON_ITEM(DUNGEON_COMPASS, gSaveContext.mapIndex)) {
+        MapDisp_DrawChests(play, 100, 70, 120, 100, 1.0f / 80);
+    }
+    gSPEndDisplayList(POLY_OPA_DISP++);
+    Graph_BranchDlist(branch, POLY_OPA_DISP);
+    CLOSE_DISPS(play->state.gfxCtx);
+    play->pauseCtx.alpha = oldAlpha;
+    sMapDisp.pauseMapCurStorey = oldFloor;
+    sPauseDungeonMap = saved;
+    return 1;
+}
+#endif
+
 void MapDisp_UpdateDungeonMap(PlayState* play) {
     sMapDisp.timer++;
     if (!(sMapDisp.unk20 & 1)) {

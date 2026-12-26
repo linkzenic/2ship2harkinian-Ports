@@ -1067,16 +1067,7 @@ void BombersNotebook_DrawArrows(BombersNotebook* this, Gfx** gfxP) {
     *gfxP = gfx;
 }
 
-void BombersNotebook_Draw(BombersNotebook* this, GraphicsContext* gfxCtx) {
-    Gfx* gfx;
-    s32 pad[2];
-
-    func_8012CF0C(gfxCtx, this->loadState != BOMBERS_NOTEBOOK_LOAD_STATE_DONE, false, 0, 0, 0);
-
-    OPEN_DISPS(gfxCtx);
-
-    gfx = POLY_OPA_DISP;
-
+static Gfx* BombersNotebook_Render(BombersNotebook* this, Gfx* gfx, bool dashboard) {
     if (this->loadState == BOMBERS_NOTEBOOK_LOAD_STATE_DONE) {
         // gSPSegment(gfx++, 0x07, this->scheduleDmaSegment);
         // gSPSegment(gfx++, 0x08, this->scheduleSegment);
@@ -1090,7 +1081,9 @@ void BombersNotebook_Draw(BombersNotebook* this, GraphicsContext* gfxCtx) {
                             G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, 5, 5, G_TX_NOLOD, G_TX_NOLOD);
 
         // 2S2H [Cosmetic][Widescreen] Extend the background tiling for widescreens
-        gSPWideTextureRectangle(gfx++, OTRGetRectDimensionFromLeftEdge(0) * 4, 0 * 4,
+        if (dashboard) {
+            gSPWideTextureRectangle(gfx++, 0, 0, 640 * 4, 480 * 4, 0, 0, 0, 0x200, 0x200);
+        } else gSPWideTextureRectangle(gfx++, OTRGetRectDimensionFromLeftEdge(0) * 4, 0 * 4,
                                 OTRGetRectDimensionFromRightEdge(SCREEN_WIDTH_HIRES) * 4, SCREEN_HEIGHT_HIRES * 4, 0, 0,
                                 0, 0x200, 0x200);
 
@@ -1106,7 +1099,11 @@ void BombersNotebook_Draw(BombersNotebook* this, GraphicsContext* gfxCtx) {
 
         gDPPipeSync(gfx++);
 
-        gSPDisplayList(gfx++, D_0E000000_TO_SEGMENTED(setScissor));
+        if (dashboard) {
+            gDPSetScissor(gfx++, G_SC_NON_INTERLACE, 0, 0, 640, 480);
+        } else {
+            gSPDisplayList(gfx++, D_0E000000_TO_SEGMENTED(setScissor));
+        }
 
         BombersNotebook_DrawTimeOfDay(&gfx);
 
@@ -1115,7 +1112,13 @@ void BombersNotebook_Draw(BombersNotebook* this, GraphicsContext* gfxCtx) {
         }
         BombersNotebook_DrawArrows(this, &gfx);
     }
-    POLY_OPA_DISP = gfx;
+    return gfx;
+}
+
+void BombersNotebook_Draw(BombersNotebook* this, GraphicsContext* gfxCtx) {
+    func_8012CF0C(gfxCtx, this->loadState != BOMBERS_NOTEBOOK_LOAD_STATE_DONE, false, 0, 0, 0);
+    OPEN_DISPS(gfxCtx);
+    POLY_OPA_DISP = BombersNotebook_Render(this, POLY_OPA_DISP, false);
 
     CLOSE_DISPS(gfxCtx);
 }
@@ -1288,7 +1291,9 @@ void BombersNotebook_Update(PlayState* play, BombersNotebook* this, Input* input
                         this->cursorEntry = cursorEntryScan;
                     }
                 }
-                if (this->cursorEntry != 0) {
+                if (play == NULL) {
+                    // The secondary display must not change gameplay dialogue.
+                } else if (this->cursorEntry != 0) {
                     if (play->msgCtx.currentTextId !=
                         sBombersNotebookTextIds[BOMBERS_NOTEBOOK_ENTRY_GET_EVENT(
                             this->cursorPageRow + this->cursorPage, this->cursorEntry - BOMBERS_NOTEBOOK_ENTRY_SIZE)]) {
@@ -1301,7 +1306,7 @@ void BombersNotebook_Update(PlayState* play, BombersNotebook* this, Input* input
                         Message_ContinueTextbox(play, sBombersNotebookTextIds[this->cursorPageRow + this->cursorPage]);
                     }
                 }
-            } else {
+            } else if (play != NULL) {
                 Message_CloseTextbox(play);
             }
 
@@ -1353,6 +1358,67 @@ void BombersNotebook_Update(PlayState* play, BombersNotebook* this, Input* input
         }
     }
 }
+
+#ifdef __ANDROID__
+// The dashboard owns its cursor, not the pause overlay's message box or video mode.
+Gfx* BombersNotebook_DrawDashboard(BombersNotebook* book, Gfx* gfx) {
+    return BombersNotebook_Render(book, gfx, true);
+}
+
+int BombersNotebook_NavigateDashboard(BombersNotebook* book, int x, int y) {
+    Input input = { 0 };
+    if (x == -5) {
+        int target = CLAMP(y, 0, BOMBERS_NOTEBOOK_PERSON_MAX - 4);
+        if (target != book->cursorPage || book->scrollAmount) {
+            book->scrollAmount = book->scrollOffset = 0;
+            book->cursorPage = target;
+            book->cursorEntry = 0;
+        }
+    } else if (x >= 0 && y >= 0 && !book->scrollAmount) {
+        if (y < 90 || y >= 298) {
+            input.rel.stick_y = y < 90 ? 60 : -60;
+        } else {
+            book->cursorPageRow = (y - 90) / 52;
+            book->cursorEntry = 0;
+            int row = book->cursorPage + book->cursorPageRow;
+            if (x >= 116 && CHECK_WEEKEVENTREG(gBombersNotebookWeekEventFlags[row])) {
+                int best = 10000;
+                for (int j = 0; j < 30 && sBombersNotebookEntries[row][j] != BOMBERS_NOTEBOOK_ENTRY_END; j += 3) {
+                    int event = BOMBERS_NOTEBOOK_ENTRY_GET_EVENT(row, j);
+                    if (!CHECK_WEEKEVENTREG(gBombersNotebookWeekEventFlags[event])) continue;
+                    int dayX = sBombersNotebookDayRectRectLeft[BOMBERS_NOTEBOOK_ENTRY_GET_DAY(row,j)];
+                    u16 start = BOMBERS_NOTEBOOK_ENTRY_GET_START_TIME(row,j) - CLOCK_TIME(6,0);
+                    u16 end = BOMBERS_NOTEBOOK_ENTRY_GET_END_TIME(row,j) - CLOCK_TIME(6,0);
+                    int left = dayX + start / CLOCK_TIME(0,10);
+                    int right = dayX + end / CLOCK_TIME(0,10);
+                    int cy = 90 + 52 * book->cursorPageRow +
+                        ((sBombersNotebookEntries[row][j] & BOMBERS_NOTEBOOK_ENTRY_POS_ABOVE) ? 12 :
+                         (sBombersNotebookEntries[row][j] & BOMBERS_NOTEBOOK_ENTRY_POS_BELOW) ? 28 : 20);
+                    int distance = MAX(0, MAX(left-x,x-right)) + ABS(y-cy);
+                    if (distance < best) {
+                        best = distance;
+                        book->cursorEntry = j+3;
+                    }
+                }
+            }
+        }
+    } else if (x == -4 && !book->scrollAmount) {
+        // A swipe scrolls the visible list immediately, even with the cursor in the middle.
+        if ((y>0 && book->cursorPage<BOMBERS_NOTEBOOK_PERSON_MAX-4) || (y<0 && book->cursorPage>0)) {
+            book->cursorPageRow = y>0 ? 3 : 0;
+        }
+        input.rel.stick_y = -y * 60;
+    } else if (x == -2) {
+        input.rel.stick_x = y * 60;
+    } else if (x == -3) {
+        input.rel.stick_y = -y * 60;
+    }
+    BombersNotebook_Update(NULL, book, &input);
+    int row = book->cursorPage + book->cursorPageRow;
+    if (!CHECK_WEEKEVENTREG(gBombersNotebookWeekEventFlags[row])) return -1;
+    return book->cursorEntry ? BOMBERS_NOTEBOOK_ENTRY_GET_EVENT(row,book->cursorEntry-3) : row;
+}
+#endif
 
 void BombersNotebook_Init(BombersNotebook* this) {
     memset(this, 0, sizeof(BombersNotebook));

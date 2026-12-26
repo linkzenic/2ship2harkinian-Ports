@@ -409,6 +409,10 @@ Gfx* Play_SetFog(PlayState* this, Gfx* gfx) {
 }
 
 void Play_Destroy(GameState* thisx) {
+#ifdef __ANDROID__
+    extern void DualScreen_ResetSession(void);
+    DualScreen_ResetSession();
+#endif
     PlayState* this = (PlayState*)thisx;
     GraphicsContext* gfxCtx = this->state.gfxCtx;
 
@@ -1622,10 +1626,18 @@ void Play_Main(GameState* thisx) {
     {
         GraphicsContext* gfxCtx = this->state.gfxCtx;
 
+#ifdef __ANDROID__
+        extern void DualScreen_Update(PlayState*);
+        DualScreen_Update(this);
+#endif
         if (1) {
             this->state.gfxCtx = NULL;
         }
-        Play_Update(this);
+#ifdef __ANDROID__
+        extern int DualScreen_Paused(void);
+        if (!DualScreen_Paused())
+#endif
+            Play_Update(this);
         this->state.gfxCtx = gfxCtx;
     }
 
