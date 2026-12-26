@@ -1,3 +1,6 @@
+#ifdef __TVOS__
+#include "ios/TwoShipTVSettings.h"
+#endif
 #include "HudEditor.h"
 #include "DualScreen.h"
 #include "MobileGyro.h"
@@ -773,18 +776,54 @@ extern "C" const char* ControllerHud_GetRestorationLabelArt(const char* label, s
     return result.path.empty() ? nullptr : result.path.c_str();
 }
 
+static void ApplyControllerHudStyle(int style) {
+    const bool oldDpad = ControllerHud_DpadEquipsEnabled();
+    SetOption("gHudEditor.Controller.Style", style);
+    ShipInit::Init("gHudEditor.Controller.Style");
+    if (!oldDpad && ControllerHud_DpadEquipsEnabled() && gPlayState && gPlayState->interfaceCtx.iconItemSegment) {
+        for (u8 slot = EQUIP_SLOT_D_RIGHT; slot <= EQUIP_SLOT_D_UP; ++slot) {
+            if (DPAD_BUTTON_ITEM_EQUIP(0, slot) < ITEM_F0) Interface_Dpad_LoadItemIconImpl(gPlayState, slot);
+        }
+    }
+}
+
+#ifdef __TVOS__
+std::vector<TVSettings::Option> TVSettings::ControllerHudOptions() {
+    const int style = std::clamp(CVarGetInteger("gHudEditor.Controller.Style", 0), 0, 2);
+    std::vector<Option> result;
+    result.push_back({"Controller HUD Style", style, {"Original (N64)", "Project Restoration", "Wind Waker HD"}, ApplyControllerHudStyle});
+    if (!style) return result;
+
+    const bool wind = style == CONTROLLER_HUD_WIND_WAKER;
+    auto toggle = [&](const char* title, const char* key) {
+        result.push_back({title, CVarGetInteger(key, 1) != 0, {"Off", "On"}, [key](int v) { SetOption(key, v); }});
+    };
+    const int mode = wind ? std::clamp(CVarGetInteger(kLabelMode, 0), 0, 3) : GetRestorationLabelMode();
+    const char* modeKey = wind ? kLabelMode : kRestorationLabelMode;
+    result.push_back({"HUD Button Labels", mode,
+                      wind ? std::vector<std::string>{"ABXY (Nintendo)", "Custom", "No Letters", "BAYX (Xbox)"}
+                           : std::vector<std::string>{"ABXY (Nintendo)", "BAYX (Xbox)", "No Letters", "Custom", "Automatic"},
+                      [modeKey](int v) { SetOption(modeKey, v); }});
+    toggle("Match Controller Buttons to HUD", kPresetBindings);
+    if (!wind) toggle("Ocarina on D-pad Right", kRestorationOcarina);
+    if (mode == (wind ? 1 : REST_LABEL_CUSTOM)) {
+        for (size_t i = 0; i < slots.size(); ++i) {
+            const char* key = slots[i].labelCvar;
+            if (!key) continue;
+            result.push_back({wind ? windNames[i] : slots[i].name,
+                              std::clamp(CVarGetInteger(key, 0), 0, int(std::size(labels)) - 1),
+                              {std::begin(labels), std::end(labels)}, [key](int v) { SetOption(key, v); }});
+        }
+    }
+    return result;
+}
+#endif
+
 void BenGui::DrawControllerHudOptions() {
     int style = std::clamp(CVarGetInteger("gHudEditor.Controller.Style", 0), 0, 2);
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 13.f);
     if (ImGui::Combo("Controller HUD", &style, styles, IM_ARRAYSIZE(styles))) {
-        const bool oldDpad = ControllerHud_DpadEquipsEnabled();
-        SetOption("gHudEditor.Controller.Style", style);
-        ShipInit::Init("gHudEditor.Controller.Style");
-        if (!oldDpad && ControllerHud_DpadEquipsEnabled() && gPlayState && gPlayState->interfaceCtx.iconItemSegment) {
-            for (u8 slot = EQUIP_SLOT_D_RIGHT; slot <= EQUIP_SLOT_D_UP; ++slot) {
-                if (DPAD_BUTTON_ITEM_EQUIP(0, slot) < ITEM_F0) Interface_Dpad_LoadItemIconImpl(gPlayState, slot);
-            }
-        }
+        ApplyControllerHudStyle(style);
     }
     if (!style) return;
     const bool wind = style == CONTROLLER_HUD_WIND_WAKER;

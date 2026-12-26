@@ -891,6 +891,15 @@ void BenMenu::AddSettings() {
     });
 #endif
     WidgetPath path = { "Settings", "General", SECTION_COLUMN_1 };
+#ifdef __TVOS__
+    static const std::unordered_map<int32_t, const char*> tvMenuLayouts = {
+        { 0, "tvOS" }, { 1, "Classic" }
+    };
+    AddWidget(path, "Menu Style", WIDGET_CVAR_COMBOBOX)
+        .CVar("gSettings.Menu.TVLayout")
+        .Options(ComboboxOptions().ComboMap(&tvMenuLayouts).DefaultIndex(0)
+                     .Tooltip("Choose the Apple TV menu or the original Ship of Harkinian menu. Switching menus keeps your settings and controller bindings."));
+#endif
     AddWidget(path, "Menu Theme", WIDGET_CVAR_COMBOBOX)
         .CVar("gSettings.Menu.Theme")
         .Options(ComboboxOptions()

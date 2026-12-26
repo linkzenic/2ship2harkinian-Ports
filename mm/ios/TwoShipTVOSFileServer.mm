@@ -1,4 +1,5 @@
 #import "TwoShipTVOSFileServer.h"
+#import "TwoShipTVOSRecovery.h"
 
 #import <Foundation/Foundation.h>
 #import <GameController/GameController.h>
@@ -28,8 +29,6 @@ NSObject* gStatusLock = [[NSObject alloc] init];
 NSString* gStatus = @"Apple TV file transfer is off.";
 nw_listener_t gListener = nullptr;
 std::atomic_bool gRunning(false);
-BOOL gSettingsPrepared = NO;
-NSString* const kSettingsDefaultsKey = @"TwoShipSettingsJSON";
 
 NSString* ReadStatus() {
     @synchronized(gStatusLock) {
@@ -432,6 +431,7 @@ void SendAndClose(nw_connection_t connection, NSData* response) {
                                                    @"The file arrived but could not be installed."));
         return;
     }
+    TwoShipTVOS_RecordLocalFile(self.destinationPath.fileSystemRepresentation, false);
     BOOL isSave = [self.uploadCategory isEqualToString:@"saves"];
     BOOL isPreset = [self.uploadCategory isEqualToString:@"presets"];
     NSString* instruction = isSave
@@ -602,40 +602,4 @@ extern "C" void TwoShipTVOS_GetNativeControllerStatus(char* buffer, size_t buffe
     const char* status = [lines componentsJoinedByString:@"\n"].UTF8String;
     std::strncpy(buffer, status ?: "Controller diagnostics unavailable.", bufferSize - 1);
     buffer[bufferSize - 1] = '\0';
-}
-
-extern "C" void TwoShipTVOS_PrepareSettingsJSON(const char* workingPath) {
-    if (workingPath == nullptr) {
-        return;
-    }
-    @synchronized(gStatusLock) {
-        if (gSettingsPrepared) {
-            return;
-        }
-        gSettingsPrepared = YES;
-    }
-
-    NSString* path = [NSString stringWithUTF8String:workingPath];
-    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
-    NSData* persisted = [defaults dataForKey:kSettingsDefaultsKey];
-    if (persisted.length > 0) {
-        [persisted writeToFile:path options:NSDataWritingAtomic error:nil];
-        return;
-    }
-
-    NSData* existing = [NSData dataWithContentsOfFile:path];
-    if (existing.length > 0) {
-        [defaults setObject:existing forKey:kSettingsDefaultsKey];
-        [defaults synchronize];
-    }
-}
-
-extern "C" void TwoShipTVOS_PersistSettingsJSON(const char* jsonBytes, size_t jsonLength) {
-    if (jsonBytes == nullptr || jsonLength == 0) {
-        return;
-    }
-    NSData* data = [NSData dataWithBytes:jsonBytes length:jsonLength];
-    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
-    [defaults setObject:data forKey:kSettingsDefaultsKey];
-    [defaults synchronize];
 }

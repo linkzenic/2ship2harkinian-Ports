@@ -99,11 +99,23 @@ void ShowVersion(NSString* tag, int attempts) {
 }
 } // namespace
 
+// The public release tag, not the local signing build number.
+static NSString* InstalledReleaseTag() {
+    static NSString* const tag = [NSString stringWithFormat:@"v%@.ports.%d",
+        [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], TWO_SHIP_PORT_REVISION];
+    return tag;
+}
+
+#if TARGET_OS_TV
+const char* TwoShipTVReleaseTag() {
+    return InstalledReleaseTag().UTF8String;
+}
+#endif
+
 void TwoShipCheckForUpdate() {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString* version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-        NSString* installed = [NSString stringWithFormat:@"v%@.ports.%d", version, TWO_SHIP_PORT_REVISION];
+        NSString* installed = InstalledReleaseTag();
         NSURL* url = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.github.com/repos/%@/releases/latest", repository]];
         NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:url
             cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:7];

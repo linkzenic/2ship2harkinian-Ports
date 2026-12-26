@@ -41,6 +41,13 @@ static WidgetInfo tabHotkeyWidget;
 // - any private use character
 #define SEPARATOR "|"
 
+#ifdef __TVOS__
+// A missing name in EnabledMods may simply be a new upload. Persist explicit
+// exclusions separately, including when the last enabled pack is turned off.
+static constexpr char DisabledKey[] = "gSettings.DisabledMods";
+static std::vector<std::string> excludedPacks;
+#endif
+
 void SetEnabledModsCVarValue() {
     std::string s = "";
 
@@ -54,6 +61,14 @@ void SetEnabledModsCVarValue() {
     }
 
     CVarSetString(CVAR_ENABLED_MODS_NAME, s.c_str());
+#ifdef __TVOS__
+    std::string excluded;
+    for (const auto& name : excludedPacks) {
+        if (!excluded.empty()) excluded += SEPARATOR;
+        excluded += name;
+    }
+    CVarSetString(DisabledKey, excluded.c_str());
+#endif
     Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
 }
 
@@ -152,6 +167,16 @@ void UpdateModFiles(bool init = false, bool reset = false) {
         enabledModFiles.clear();
         enabledModFiles = GetEnabledModsFromCVar();
     }
+#ifdef __TVOS__
+    if (init || reset) {
+        const std::string saved = CVarGetString(DisabledKey, "");
+        excludedPacks = saved.empty() ? std::vector<std::string>{} : StringHelper::Split(saved, SEPARATOR);
+        // Exclusions win over stale enabled entries after settings recovery.
+        std::erase_if(enabledModFiles, [](const auto& name) {
+            return std::find(excludedPacks.begin(), excludedPacks.end(), name) != excludedPacks.end();
+        });
+    }
+#endif
     disabledModFiles.clear();
     unsupportedFiles.clear();
     filePaths.clear();
@@ -172,6 +197,13 @@ void UpdateModFiles(bool init = false, bool reset = false) {
                 if (!IsValidExtension(extension)) {
                     continue;
                 }
+#ifdef __TVOS__
+                if (std::find(excludedPacks.begin(), excludedPacks.end(), filename) != excludedPacks.end()) {
+                    if (filePaths.emplace(filename, p.path()).second) disabledModFiles.push_back(filename);
+                    continue;
+                }
+                if (filePaths.contains(filename)) continue;
+#endif
                 bool enabled =
                     std::find(enabledModFiles.begin(), enabledModFiles.end(), filename) != enabledModFiles.end();
                 if (!enabled) {
@@ -179,6 +211,12 @@ void UpdateModFiles(bool init = false, bool reset = false) {
                 }
                 filePaths.emplace(filename, p.path());
             }
+#ifdef __TVOS__
+            AfterModChange();
+            const auto before = enabledModFiles.size();
+            std::erase_if(enabledModFiles, [](const auto& name) { return !filePaths.contains(name); });
+            changed = before != enabledModFiles.size();
+#endif
             if (tempMods.size() > 0) {
                 changed = true;
                 for (auto [path, name] : tempMods) {
@@ -226,6 +264,31 @@ void DisableMod(std::string file) {
     // GetArchiveManager()->RemoveArchive(file);
     AfterModChange();
 }
+
+#ifdef __TVOS__
+bool TVChangeMod(const std::string& name, TVPackAction action) {
+    auto it = std::find(enabledModFiles.begin(), enabledModFiles.end(), name);
+    if (action == TVPackAction::Enable) {
+        if (std::find(disabledModFiles.begin(), disabledModFiles.end(), name) == disabledModFiles.end()) return false;
+        std::erase(excludedPacks, name);
+        EnableMod(name);
+    } else if (it == enabledModFiles.end()) {
+        return false;
+    } else if (action == TVPackAction::Disable) {
+        excludedPacks.push_back(name);
+        DisableMod(name);
+    } else if ((action == TVPackAction::Earlier && it != enabledModFiles.begin()) ||
+               (action == TVPackAction::Later && std::next(it) != enabledModFiles.end())) {
+        std::iter_swap(it, action == TVPackAction::Earlier ? std::prev(it) : std::next(it));
+    } else {
+        return false;
+    }
+    // Only change the next launch's archive list, never unload live resources.
+    SetEnabledModsCVarValue();
+    Ship::Context::GetRawInstance()->GetConsoleVariables()->Save();
+    return true;
+}
+#endif
 
 void DrawModInfo(std::string file) {
     ImGui::SameLine();
@@ -346,6 +409,10 @@ void ModMenuWindow::DrawElement() {
                                   "to save this change.",
                                   "Clear", "Cancel", [&]() {
                                       enabledModFiles.clear();
+#ifdef __TVOS__
+                                      excludedPacks.clear();
+                                      disabledModFiles.clear();
+#endif
                                       AfterModChange();
                                   });
         }

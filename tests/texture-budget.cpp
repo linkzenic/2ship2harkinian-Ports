@@ -13,6 +13,15 @@ int main() {
     assert(Fast::TextureBudgetBytes(16 * GiB, 128) == 128 * MiB);
     assert(Fast::TextureBudgetBytes(16 * GiB, 1) == 64 * MiB);
     assert(Fast::TextureBudgetBytes(16 * GiB, 4096) == 512 * MiB);
+#ifdef TWO_SHIP_TV_BUDGET_TEST
+    // Same inputs as the tvOS renderer: current footprint and remaining process headroom, not installed RAM.
+    static_assert(Fast::TVOSAdaptiveBudget(900*MiB,1198*MiB,true,false) == 224*MiB);
+    static_assert(Fast::TVOSAdaptiveBudget(1024*MiB,2352*MiB,true,false) == 543*MiB);
+    static_assert(Fast::TVOSAdaptiveBudget(1024*MiB,5*GiB,true,false) == 768*MiB);
+    static_assert(Fast::TVOSAdaptiveBudget(2000*MiB,32*MiB,true,false) == 32*MiB);
+    static_assert(Fast::TVOSAdaptiveBudget(800*MiB,3*GiB,true,true) == 32*MiB);
+    static_assert(Fast::TVOSAdaptiveBudget(0,0,false,false) == 128*MiB);
+#endif
     assert(Fast::TVOSTextureBudgetBytes(0) == 32 * MiB);
     assert(Fast::TVOSTextureBudgetBytes(256 * MiB) == 64 * MiB);
     assert(Fast::TVOSTextureBudgetBytes(2 * GiB) == 128 * MiB);

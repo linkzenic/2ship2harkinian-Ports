@@ -77,6 +77,7 @@ std::vector<ItemId> safeItemsForInventorySlot[SLOT_MASK_FIERCE_DEITY + 1] = {};
 using namespace UIWidgets;
 
 void initSafeItemsForInventorySlot() {
+    for (auto& entries : safeItemsForInventorySlot) entries.clear();
     for (int i = 0; i < sizeof(gItemSlots); i++) {
         InventorySlot slot = static_cast<InventorySlot>(gItemSlots[i]);
         switch (slot) {
@@ -366,6 +367,204 @@ void DrawTempleClears() {
     ImGui::Columns(1);
 }
 
+static void SERefreshDay() {
+    gSaveContext.save.eventDayCount = CURRENT_DAY;
+
+    if (gPlayState != nullptr) {
+        Interface_NewDay(gPlayState, CURRENT_DAY);
+        // Inverting setup actors forces half-day actors to kill/respawn for new day
+        gPlayState->numSetupActors = -gPlayState->numSetupActors;
+        // Load environment values for new day
+        Environment_NewDay(&gPlayState->envCtx);
+        // Clear weather from day 2
+        gWeatherMode = WEATHER_MODE_CLEAR;
+        gPlayState->envCtx.lightningState = LIGHTNING_OFF;
+    }
+}
+
+static void SESetMagicLevel(int level) {
+    gSaveContext.save.saveInfo.playerData.magicLevel = level;
+    gSaveContext.magicCapacity = gSaveContext.save.saveInfo.playerData.magicLevel * MAGIC_NORMAL_METER;
+    gSaveContext.save.saveInfo.playerData.magic =
+        MIN(gSaveContext.save.saveInfo.playerData.magic, gSaveContext.magicCapacity);
+    switch (gSaveContext.save.saveInfo.playerData.magicLevel) {
+        case 0:
+            gSaveContext.save.saveInfo.playerData.isMagicAcquired = false;
+            gSaveContext.save.saveInfo.playerData.isDoubleMagicAcquired = false;
+            break;
+        case 1:
+            gSaveContext.save.saveInfo.playerData.isMagicAcquired = true;
+            gSaveContext.save.saveInfo.playerData.isDoubleMagicAcquired = false;
+            BUTTON_ITEM_EQUIP(PLAYER_FORM_DEKU, EQUIP_SLOT_B) = ITEM_DEKU_NUT;
+            break;
+        case 2:
+            gSaveContext.save.saveInfo.playerData.isMagicAcquired = true;
+            gSaveContext.save.saveInfo.playerData.isDoubleMagicAcquired = true;
+            BUTTON_ITEM_EQUIP(PLAYER_FORM_DEKU, EQUIP_SLOT_B) = ITEM_DEKU_NUT;
+            break;
+    }
+}
+
+static void SEEditHearts(int heartCount) {
+    gSaveContext.save.saveInfo.playerData.healthCapacity = heartCount * 16;
+    gSaveContext.save.saveInfo.playerData.health =
+        MIN(gSaveContext.save.saveInfo.playerData.health, gSaveContext.save.saveInfo.playerData.healthCapacity);
+}
+
+static void SEEditWallet(int currentWalletLevel) {
+    Inventory_ChangeUpgrade(UPG_WALLET, currentWalletLevel);
+    gSaveContext.save.saveInfo.playerData.rupees =
+        MIN(gSaveContext.save.saveInfo.playerData.rupees, CUR_CAPACITY(UPG_WALLET));
+}
+
+static void SEGiveInventory() {
+    for (int32_t i = 0; i <= SLOT_MASK_FIERCE_DEITY; i++) {
+        if (i >= SLOT_BOTTLE_1 && i <= SLOT_BOTTLE_6) {
+            gSaveContext.save.saveInfo.inventory.items[i] = ITEM_BOTTLE;
+        } else {
+            if (!safeItemsForInventorySlot[i].empty()) gSaveContext.save.saveInfo.inventory.items[i] = safeItemsForInventorySlot[i].back();
+        }
+    }
+    Inventory_ChangeUpgrade(UPG_BOMB_BAG, 3);
+    Inventory_ChangeUpgrade(UPG_QUIVER, 3);
+    AMMO(ITEM_BOW) = CUR_CAPACITY(UPG_QUIVER);
+    AMMO(ITEM_BOMB) = AMMO(ITEM_BOMBCHU) = CUR_CAPACITY(UPG_BOMB_BAG);
+    AMMO(ITEM_DEKU_STICK) = CUR_CAPACITY(UPG_DEKU_STICKS);
+    AMMO(ITEM_DEKU_NUT) = CUR_CAPACITY(UPG_DEKU_NUTS);
+    AMMO(ITEM_MAGIC_BEANS) = 20;
+    AMMO(ITEM_POWDER_KEG) = 1;
+}
+
+static void SEResetInventory() {
+    for (int32_t i = 0; i <= SLOT_MASK_FIERCE_DEITY; i++) {
+        Inventory_DeleteItem(gSaveContext.save.saveInfo.inventory.items[i], i);
+    }
+    AMMO(ITEM_BOW) = AMMO(ITEM_BOMB) = AMMO(ITEM_BOMBCHU) = AMMO(ITEM_DEKU_STICK) = AMMO(ITEM_DEKU_NUT) =
+        AMMO(ITEM_MAGIC_BEANS) = AMMO(ITEM_POWDER_KEG) = 0;
+    Inventory_ChangeUpgrade(UPG_BOMB_BAG, 0);
+    Inventory_ChangeUpgrade(UPG_QUIVER, 0);
+}
+
+static void SEQueueItem(RandoItemId randoItemId) {
+    GameInteractor::Instance->events.emplace_back(GIEventGiveItem{
+        .showGetItemCutscene =
+            Rando::StaticData::ShouldShowGetItemCutscene(Rando::ConvertItem(randoItemId)),
+        .param = (int16_t)randoItemId,
+        .giveItem =
+            [](Actor* actor, PlayState* play) {
+                RandoItemId randoItemId = Rando::ConvertItem((RandoItemId)CUSTOM_ITEM_PARAM);
+                std::string prefix = "You found";
+                std::string message = Rando::StaticData::GetItemName(randoItemId);
+
+                CustomMessage::Entry entry = {
+                    .textboxType = 2,
+                    .icon = Rando::StaticData::GetIconForZMessage(randoItemId),
+                    .msg = prefix + " " + message + "!",
+                };
+
+                if (CUSTOM_ITEM_FLAGS & CustomItem::GIVE_ITEM_CUTSCENE) {
+                    CustomMessage::SetActiveCustomMessage(entry.msg, entry);
+                } else if (Rando::StaticData::ShouldShowGetItemCutscene(
+                               Rando::ConvertItem((RandoItemId)CUSTOM_ITEM_PARAM))) {
+                    CustomMessage::StartTextbox(entry.msg + "\x1C\x02\x10", entry);
+                } else {
+                    Notification::Emit({
+                        .itemIcon = Rando::StaticData::GetIconTexturePath(randoItemId),
+                        .message = prefix,
+                        .suffix = message,
+                    });
+                }
+                Rando::GiveItem(randoItemId);
+                CUSTOM_ITEM_PARAM = randoItemId;
+            },
+        .drawItem =
+            [](Actor* actor, PlayState* play) {
+                RandoItemId randoItemId;
+
+                // If the item has been given, the CUSTOM_ITEM_PARAM is set to the RI, prior to that it's
+                // the RC
+                if (CUSTOM_ITEM_FLAGS & CustomItem::CALLED_ACTION) {
+                    randoItemId = (RandoItemId)CUSTOM_ITEM_PARAM;
+                } else {
+                    randoItemId = Rando::ConvertItem((RandoItemId)CUSTOM_ITEM_PARAM);
+                }
+
+                Matrix_Scale(30.0f, 30.0f, 30.0f, MTXMODE_APPLY);
+                Rando::DrawItem(randoItemId, RC_UNKNOWN, actor);
+            } });
+}
+
+static void SEGiveQuests() {
+    for (int32_t i = QUEST_REMAINS_ODOLWA; i <= QUEST_BOMBERS_NOTEBOOK; i++) {
+        if (i != QUEST_SHIELD && i != QUEST_SWORD) {
+            SET_QUEST_ITEM(i);
+        }
+    }
+    SET_EQUIP_VALUE(EQUIP_TYPE_SHIELD, EQUIP_VALUE_SHIELD_MIRROR);
+    if (GET_PLAYER_FORM != PLAYER_FORM_FIERCE_DEITY) {
+        SET_EQUIP_VALUE(EQUIP_TYPE_SWORD, EQUIP_VALUE_SWORD_GILDED);
+        if (gPlayState) {
+            Player_SetEquipmentData(gPlayState, GET_PLAYER(gPlayState));
+            BUTTON_ITEM_EQUIP(0, EQUIP_SLOT_B) =
+                ITEM_SWORD_KOKIRI + GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD) - EQUIP_VALUE_SWORD_KOKIRI;
+            Interface_LoadItemIconImpl(gPlayState, EQUIP_SLOT_B);
+        }
+    }
+}
+
+static void SEResetQuests() {
+    for (int32_t i = QUEST_REMAINS_ODOLWA; i <= QUEST_BOMBERS_NOTEBOOK; i++) {
+        if (i != QUEST_SHIELD && i != QUEST_SWORD) {
+            REMOVE_QUEST_ITEM(i);
+        }
+    }
+    REMOVE_QUEST_ITEM(QUEST_SONG_LULLABY_INTRO);
+    SET_EQUIP_VALUE(EQUIP_TYPE_SHIELD, EQUIP_VALUE_SHIELD_HERO);
+    if (GET_PLAYER_FORM != PLAYER_FORM_FIERCE_DEITY) {
+        SET_EQUIP_VALUE(EQUIP_TYPE_SWORD, EQUIP_VALUE_SWORD_KOKIRI);
+        if (gPlayState) {
+            Player_SetEquipmentData(gPlayState, GET_PLAYER(gPlayState));
+            BUTTON_ITEM_EQUIP(0, EQUIP_SLOT_B) =
+                ITEM_SWORD_KOKIRI + GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD) - EQUIP_VALUE_SWORD_KOKIRI;
+            Interface_LoadItemIconImpl(gPlayState, EQUIP_SLOT_B);
+        }
+    }
+}
+
+void GetPlayerForm(uint32_t form);
+static void SEChangeForm(Player* player, int i) {
+    GetPlayerForm(i);
+    s16 objectId = formObject;
+    if (i != PLAYER_FORM_HUMAN) {
+        gSaveContext.save.equippedMask = PLAYER_MASK_FIERCE_DEITY + i;
+    }
+    gActorOverlayTable[ACTOR_PLAYER].profile->objectId = objectId;
+    func_8012F73C(&gPlayState->objectCtx, player->actor.objectSlot, objectId);
+    player->actor.objectSlot = Object_GetSlot(&gPlayState->objectCtx, GAMEPLAY_KEEP);
+    gSaveContext.save.playerForm = i;
+    s32 objectSlot =
+        Object_GetSlot(&gPlayState->objectCtx, gActorOverlayTable[ACTOR_PLAYER].profile->objectId);
+    player->actor.objectSlot = objectSlot;
+    player->actor.shape.rot.z = GET_PLAYER_FORM + 1;
+    player->actor.init = PlayerCall_Init;
+    player->actor.update = PlayerCall_Update;
+    player->actor.draw = PlayerCall_Draw;
+    gSaveContext.save.equippedMask = PLAYER_MASK_NONE;
+
+    TransitionFade_SetColor(&gPlayState->unk_18E48, 0x000000);
+    R_TRANS_FADE_FLASH_ALPHA_STEP = -1;
+    Player_PlaySfx(GET_PLAYER(gPlayState), NA_SE_SY_TRANSFORM_MASK_FLASH);
+}
+
+static void SEWriteSpoiler() {
+    nlohmann::json spoiler = Rando::Spoiler::GenerateFromSaveContext();
+    std::string inputSeed = std::to_string(Ship_Random(0, 1000000));
+    spoiler["inputSeed"] = inputSeed;
+
+    std::string fileName = inputSeed + ".json";
+    Rando::Spoiler::SaveToFile(fileName, spoiler);
+}
+
 void DrawGeneralTab() {
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 3.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 8.0f));
@@ -448,18 +647,7 @@ void DrawGeneralTab() {
     static s32 minDay = 0;
     static s32 maxDay = 4;
     if (ImGui::SliderScalar("##dayInput", ImGuiDataType_S32, &gSaveContext.save.day, &minDay, &maxDay, "Day: %d")) {
-        gSaveContext.save.eventDayCount = CURRENT_DAY;
-
-        if (gPlayState != nullptr) {
-            Interface_NewDay(gPlayState, CURRENT_DAY);
-            // Inverting setup actors forces half-day actors to kill/respawn for new day
-            gPlayState->numSetupActors = -gPlayState->numSetupActors;
-            // Load environment values for new day
-            Environment_NewDay(&gPlayState->envCtx);
-            // Clear weather from day 2
-            gWeatherMode = WEATHER_MODE_CLEAR;
-            gPlayState->envCtx.lightningState = LIGHTNING_OFF;
-        }
+        SERefreshDay();
     }
 
     // Time speed slider
@@ -497,9 +685,7 @@ void DrawGeneralTab() {
     u8 currentWalletLevel = CUR_UPG_VALUE(UPG_WALLET);
     if (ImGui::SliderScalar("##walletLevelSlider", ImGuiDataType_U8, &currentWalletLevel, &U8_ZERO, &walletLevelMax,
                             WALLET_LEVEL_NAMES[currentWalletLevel])) {
-        Inventory_ChangeUpgrade(UPG_WALLET, currentWalletLevel);
-        gSaveContext.save.saveInfo.playerData.rupees =
-            MIN(gSaveContext.save.saveInfo.playerData.rupees, CUR_CAPACITY(UPG_WALLET));
+        SEEditWallet(currentWalletLevel);
     }
     s16 walletCapacity = CUR_CAPACITY(UPG_WALLET);
     ImGui::SliderScalar("##rupeesSlider", ImGuiDataType_S16, &gSaveContext.save.saveInfo.playerData.rupees, &S16_ZERO,
@@ -542,9 +728,7 @@ void DrawGeneralTab() {
     int16_t heartCount = (int16_t)gSaveContext.save.saveInfo.playerData.healthCapacity / 16;
     if (ImGui::SliderScalar("##heartCountSlider", ImGuiDataType_U16, &heartCount, &HEART_COUNT_MIN, &HEART_COUNT_MAX,
                             "Max Hearts: %d")) {
-        gSaveContext.save.saveInfo.playerData.healthCapacity = heartCount * 16;
-        gSaveContext.save.saveInfo.playerData.health =
-            MIN(gSaveContext.save.saveInfo.playerData.health, gSaveContext.save.saveInfo.playerData.healthCapacity);
+        SEEditHearts(heartCount);
     }
     ImGui::SliderScalar("##healthSlider", ImGuiDataType_S16, &gSaveContext.save.saveInfo.playerData.health, &S16_ZERO,
                         &gSaveContext.save.saveInfo.playerData.healthCapacity, "Health: %d");
@@ -589,25 +773,7 @@ void DrawGeneralTab() {
     if (ImGui::SliderScalar("##magicLevelSlider", ImGuiDataType_S8, &gSaveContext.save.saveInfo.playerData.magicLevel,
                             &S8_ZERO, &MAGIC_LEVEL_MAX,
                             MAGIC_LEVEL_NAMES[gSaveContext.save.saveInfo.playerData.magicLevel])) {
-        gSaveContext.magicCapacity = gSaveContext.save.saveInfo.playerData.magicLevel * MAGIC_NORMAL_METER;
-        gSaveContext.save.saveInfo.playerData.magic =
-            MIN(gSaveContext.save.saveInfo.playerData.magic, gSaveContext.magicCapacity);
-        switch (gSaveContext.save.saveInfo.playerData.magicLevel) {
-            case 0:
-                gSaveContext.save.saveInfo.playerData.isMagicAcquired = false;
-                gSaveContext.save.saveInfo.playerData.isDoubleMagicAcquired = false;
-                break;
-            case 1:
-                gSaveContext.save.saveInfo.playerData.isMagicAcquired = true;
-                gSaveContext.save.saveInfo.playerData.isDoubleMagicAcquired = false;
-                BUTTON_ITEM_EQUIP(PLAYER_FORM_DEKU, EQUIP_SLOT_B) = ITEM_DEKU_NUT;
-                break;
-            case 2:
-                gSaveContext.save.saveInfo.playerData.isMagicAcquired = true;
-                gSaveContext.save.saveInfo.playerData.isDoubleMagicAcquired = true;
-                BUTTON_ITEM_EQUIP(PLAYER_FORM_DEKU, EQUIP_SLOT_B) = ITEM_DEKU_NUT;
-                break;
-        }
+        SESetMagicLevel(gSaveContext.save.saveInfo.playerData.magicLevel);
     }
     ImGui::SliderScalar("##magicSlider", ImGuiDataType_S8, &gSaveContext.save.saveInfo.playerData.magic, &S8_ZERO,
                         &gSaveContext.magicCapacity, "Magic: %d");
@@ -877,30 +1043,10 @@ void DrawItemsAndMasksTab() {
     ImGui::SameLine();
     ImGui::BeginChild("equipsBox", ImVec2(0, 0), true);
     if (UIWidgets::Button("Give All##items")) {
-        for (int32_t i = 0; i <= SLOT_MASK_FIERCE_DEITY; i++) {
-            if (i >= SLOT_BOTTLE_1 && i <= SLOT_BOTTLE_6) {
-                gSaveContext.save.saveInfo.inventory.items[i] = ITEM_BOTTLE;
-            } else {
-                gSaveContext.save.saveInfo.inventory.items[i] = safeItemsForInventorySlot[i].back();
-            }
-        }
-        Inventory_ChangeUpgrade(UPG_BOMB_BAG, 3);
-        Inventory_ChangeUpgrade(UPG_QUIVER, 3);
-        AMMO(ITEM_BOW) = CUR_CAPACITY(UPG_QUIVER);
-        AMMO(ITEM_BOMB) = AMMO(ITEM_BOMBCHU) = CUR_CAPACITY(UPG_BOMB_BAG);
-        AMMO(ITEM_DEKU_STICK) = CUR_CAPACITY(UPG_DEKU_STICKS);
-        AMMO(ITEM_DEKU_NUT) = CUR_CAPACITY(UPG_DEKU_NUTS);
-        AMMO(ITEM_MAGIC_BEANS) = 20;
-        AMMO(ITEM_POWDER_KEG) = 1;
+        SEGiveInventory();
     }
     if (UIWidgets::Button("Reset##items")) {
-        for (int32_t i = 0; i <= SLOT_MASK_FIERCE_DEITY; i++) {
-            Inventory_DeleteItem(gSaveContext.save.saveInfo.inventory.items[i], i);
-        }
-        AMMO(ITEM_BOW) = AMMO(ITEM_BOMB) = AMMO(ITEM_BOMBCHU) = AMMO(ITEM_DEKU_STICK) = AMMO(ITEM_DEKU_NUT) =
-            AMMO(ITEM_MAGIC_BEANS) = AMMO(ITEM_POWDER_KEG) = 0;
-        Inventory_ChangeUpgrade(UPG_BOMB_BAG, 0);
-        Inventory_ChangeUpgrade(UPG_QUIVER, 0);
+        SEResetInventory();
     }
     UIWidgets::Checkbox("Safe Mode", &safeMode);
 
@@ -994,52 +1140,7 @@ void DrawItemsAndMasksTab() {
             std::string buttonLabel = "Give ";
             buttonLabel += randoStaticItem.name;
             if (UIWidgets::Button(buttonLabel.c_str())) {
-                GameInteractor::Instance->events.emplace_back(GIEventGiveItem{
-                    .showGetItemCutscene =
-                        Rando::StaticData::ShouldShowGetItemCutscene(Rando::ConvertItem(randoItemId)),
-                    .param = (int16_t)randoItemId,
-                    .giveItem =
-                        [](Actor* actor, PlayState* play) {
-                            RandoItemId randoItemId = Rando::ConvertItem((RandoItemId)CUSTOM_ITEM_PARAM);
-                            std::string prefix = "You found";
-                            std::string message = Rando::StaticData::GetItemName(randoItemId);
-
-                            CustomMessage::Entry entry = {
-                                .textboxType = 2,
-                                .icon = Rando::StaticData::GetIconForZMessage(randoItemId),
-                                .msg = prefix + " " + message + "!",
-                            };
-
-                            if (CUSTOM_ITEM_FLAGS & CustomItem::GIVE_ITEM_CUTSCENE) {
-                                CustomMessage::SetActiveCustomMessage(entry.msg, entry);
-                            } else if (Rando::StaticData::ShouldShowGetItemCutscene(
-                                           Rando::ConvertItem((RandoItemId)CUSTOM_ITEM_PARAM))) {
-                                CustomMessage::StartTextbox(entry.msg + "\x1C\x02\x10", entry);
-                            } else {
-                                Notification::Emit({
-                                    .itemIcon = Rando::StaticData::GetIconTexturePath(randoItemId),
-                                    .message = prefix,
-                                    .suffix = message,
-                                });
-                            }
-                            Rando::GiveItem(randoItemId);
-                            CUSTOM_ITEM_PARAM = randoItemId;
-                        },
-                    .drawItem =
-                        [](Actor* actor, PlayState* play) {
-                            RandoItemId randoItemId;
-
-                            // If the item has been given, the CUSTOM_ITEM_PARAM is set to the RI, prior to that it's
-                            // the RC
-                            if (CUSTOM_ITEM_FLAGS & CustomItem::CALLED_ACTION) {
-                                randoItemId = (RandoItemId)CUSTOM_ITEM_PARAM;
-                            } else {
-                                randoItemId = Rando::ConvertItem((RandoItemId)CUSTOM_ITEM_PARAM);
-                            }
-
-                            Matrix_Scale(30.0f, 30.0f, 30.0f, MTXMODE_APPLY);
-                            Rando::DrawItem(randoItemId, RC_UNKNOWN, actor);
-                        } });
+                SEQueueItem(randoItemId);
             }
         }
     }
@@ -1219,40 +1320,11 @@ void DrawQuestStatusTab() {
     ImGui::BeginChild("questTab", ImVec2(0, 0), true);
 
     if (UIWidgets::Button("Give All##items", { .size = UIWidgets::Sizes::Inline, .color = UIWidgets::Colors::Green })) {
-        for (int32_t i = QUEST_REMAINS_ODOLWA; i <= QUEST_BOMBERS_NOTEBOOK; i++) {
-            if (i != QUEST_SHIELD && i != QUEST_SWORD) {
-                SET_QUEST_ITEM(i);
-            }
-        }
-        SET_EQUIP_VALUE(EQUIP_TYPE_SHIELD, EQUIP_VALUE_SHIELD_MIRROR);
-        if (GET_PLAYER_FORM != PLAYER_FORM_FIERCE_DEITY) {
-            SET_EQUIP_VALUE(EQUIP_TYPE_SWORD, EQUIP_VALUE_SWORD_GILDED);
-            if (gPlayState) {
-                Player_SetEquipmentData(gPlayState, GET_PLAYER(gPlayState));
-                BUTTON_ITEM_EQUIP(0, EQUIP_SLOT_B) =
-                    ITEM_SWORD_KOKIRI + GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD) - EQUIP_VALUE_SWORD_KOKIRI;
-                Interface_LoadItemIconImpl(gPlayState, EQUIP_SLOT_B);
-            }
-        }
+        SEGiveQuests();
     }
     ImGui::SameLine();
     if (UIWidgets::Button("Reset##items", { .size = UIWidgets::Sizes::Inline, .color = UIWidgets::Colors::Red })) {
-        for (int32_t i = QUEST_REMAINS_ODOLWA; i <= QUEST_BOMBERS_NOTEBOOK; i++) {
-            if (i != QUEST_SHIELD && i != QUEST_SWORD) {
-                REMOVE_QUEST_ITEM(i);
-            }
-        }
-        REMOVE_QUEST_ITEM(QUEST_SONG_LULLABY_INTRO);
-        SET_EQUIP_VALUE(EQUIP_TYPE_SHIELD, EQUIP_VALUE_SHIELD_HERO);
-        if (GET_PLAYER_FORM != PLAYER_FORM_FIERCE_DEITY) {
-            SET_EQUIP_VALUE(EQUIP_TYPE_SWORD, EQUIP_VALUE_SWORD_KOKIRI);
-            if (gPlayState) {
-                Player_SetEquipmentData(gPlayState, GET_PLAYER(gPlayState));
-                BUTTON_ITEM_EQUIP(0, EQUIP_SLOT_B) =
-                    ITEM_SWORD_KOKIRI + GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD) - EQUIP_VALUE_SWORD_KOKIRI;
-                Interface_LoadItemIconImpl(gPlayState, EQUIP_SLOT_B);
-            }
-        }
+        SEResetQuests();
     }
     ImGui::BeginChild("leftColumn", ImVec2(ImGui::GetWindowWidth() / 2, 0));
     ImGui::SeparatorText("Boss Remains");
@@ -1593,26 +1665,7 @@ void DrawPlayerTab() {
             GetPlayerForm(i);
             UIWidgets::PushStyleButton(formColor);
             if (ImGui::Button(curForm)) {
-                s16 objectId = formObject;
-                if (i != PLAYER_FORM_HUMAN) {
-                    gSaveContext.save.equippedMask = PLAYER_MASK_FIERCE_DEITY + i;
-                }
-                gActorOverlayTable[ACTOR_PLAYER].profile->objectId = objectId;
-                func_8012F73C(&gPlayState->objectCtx, player->actor.objectSlot, objectId);
-                player->actor.objectSlot = Object_GetSlot(&gPlayState->objectCtx, GAMEPLAY_KEEP);
-                gSaveContext.save.playerForm = i;
-                s32 objectSlot =
-                    Object_GetSlot(&gPlayState->objectCtx, gActorOverlayTable[ACTOR_PLAYER].profile->objectId);
-                player->actor.objectSlot = objectSlot;
-                player->actor.shape.rot.z = GET_PLAYER_FORM + 1;
-                player->actor.init = PlayerCall_Init;
-                player->actor.update = PlayerCall_Update;
-                player->actor.draw = PlayerCall_Draw;
-                gSaveContext.save.equippedMask = PLAYER_MASK_NONE;
-
-                TransitionFade_SetColor(&gPlayState->unk_18E48, 0x000000);
-                R_TRANS_FADE_FLASH_ALPHA_STEP = -1;
-                Player_PlaySfx(GET_PLAYER(gPlayState), NA_SE_SY_TRANSFORM_MASK_FLASH);
+                SEChangeForm(player, i);
             }
             UIWidgets::PopStyleButton();
             if (i != PLAYER_FORM_HUMAN) {
@@ -2347,12 +2400,7 @@ void DrawFlagsTab() {
 
 void DrawRandoTab() {
     if (UIWidgets::Button("Generate Spoiler from Save", { .size = UIWidgets::Sizes::Inline })) {
-        nlohmann::json spoiler = Rando::Spoiler::GenerateFromSaveContext();
-        std::string inputSeed = std::to_string(Ship_Random(0, 1000000));
-        spoiler["inputSeed"] = inputSeed;
-
-        std::string fileName = inputSeed + ".json";
-        Rando::Spoiler::SaveToFile(fileName, spoiler);
+        SEWriteSpoiler();
     }
 
     static ImGuiTextFilter rcFilter;
@@ -2476,3 +2524,7 @@ void SaveEditorWindow::InitElement() {
         randoItemIdComboboxMap[randoItem.randoItemId] = randoItem.spoilerName;
     }
 }
+
+#ifdef __TVOS__
+#include "TVSaveEditor.inc"
+#endif

@@ -16,7 +16,8 @@
 #include <ship/window/Window.h>
 #include <libultraship/bridge/consolevariablebridge.h>
 
-#ifdef __IOS__
+#ifdef __TVOS__
+#include "ios/TwoShipTVOSRecovery.h"
 #endif
 
 extern "C" {
@@ -137,6 +138,9 @@ void SaveManager_WriteSaveFile(const std::filesystem::path& fileName, nlohmann::
             return;
         }
         std::filesystem::rename(staging, filePath);
+#ifdef __TVOS__
+        TwoShipTVOS_RecordLocalFile(filePath.c_str(), false);
+#endif
         TwoShipICloudSync_SyncNow();
 #else
         std::ofstream o(filePath);
@@ -152,7 +156,8 @@ void SaveManager_DeleteSaveFile(const std::filesystem::path& fileName) {
     try {
         if (std::filesystem::exists(filePath)) {
             std::filesystem::remove(filePath);
-#ifdef __IOS__
+#ifdef __TVOS__
+            TwoShipTVOS_RecordLocalFile(filePath.c_str(), true);
 #endif
         }
     } catch (...) { SPDLOG_ERROR("Failed to delete save file"); }

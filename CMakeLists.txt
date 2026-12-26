@@ -203,6 +203,13 @@ add_compile_definitions(CONTROLLERBUTTONS_T=uint32_t)
 ################################################################################
 # Sub-projects
 ################################################################################
+if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+    execute_process(
+        COMMAND ${CMAKE_COMMAND} -Dpatch_file=${CMAKE_CURRENT_SOURCE_DIR}/CMake/patches/tvos-recovery-memory.patch
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/libultraship/cmake/dependencies/git-patch.cmake
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/libultraship
+        COMMAND_ERROR_IS_FATAL ANY)
+endif()
 if(ANDROID)
     # The secondary display needs isolated render targets on Android only.
     execute_process(

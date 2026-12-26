@@ -1,4 +1,24 @@
 #include "Menu.h"
+#ifdef __TVOS__
+#include "ios/TwoShipTVSettings.h"
+#include "HudEditor.h"
+#include <libultraship/controller/controldevice/controller/Controller.h>
+#include <ship/controller/controldeck/ControlDeck.h>
+#include <ship/window/gui/IconsFontAwesome4.h>
+#include <SDL.h>
+const char* TwoShipTVReleaseTag();
+#include <cstring>
+#include "2s2h/DeveloperTools/TVSaveEditor.h"
+#include <cstdlib>
+#include <map>
+#include <cctype>
+#include "2s2h/Enhancements/ModMenu/ModMenu.h"
+#include "ios/TwoShipICloudSync.h"
+#include "ios/TwoShipTVOSFileServer.h"
+#include "ios/TwoShipSaveBridgeSync.h"
+#include "2s2h/ShipUtils.h"
+#include <functional>
+#endif
 #include "UIWidgets.hpp"
 #include "BenPort.h"
 #include "BenInputEditorWindow.h"
@@ -196,6 +216,40 @@ bool ModernMenuHeaderEntry(std::string label) {
     return pressed;
 }
 
+#ifdef __TVOS__
+// The native panel, hosted editors and search all share the Classic widget registry.
+// Filter at presentation time so switching styles never rewrites saved preferences.
+static bool TVMenuSupportsWidget(const WidgetInfo& widget) {
+    if (CVarGetInteger("gSettings.Menu.TVLayout", 0) != 0) return true;
+
+    if (widget.type == WIDGET_AUDIO_BACKEND) return Ship::Context::GetRawInstance()->GetAudio()->GetAvailableAudioBackends()->size() > 1;
+    if (widget.type == WIDGET_VIDEO_BACKEND) {
+        return Ship::Context::GetRawInstance()->GetWindow()->GetAvailableWindowBackends()->size() > 1;
+    }
+    if (widget.type == WIDGET_BUTTON && widget.name == "Toggle Fullscreen") return false;
+    if (widget.type != WIDGET_CVAR_COMBOBOX && widget.type != WIDGET_CVAR_SLIDER_FLOAT &&
+        widget.type != WIDGET_CVAR_CHECKBOX) return true;
+    static constexpr const char* classicOnly[] = {
+        "gSettings.Menu.Theme",
+        "gSettings.Menu.BackgroundOpacity",
+        "gSettings.Menu.TVOSScale",
+        CVAR_IMGUI_CONTROLLER_NAV,
+        "gSettings.CursorVisibility",
+        "gSettings.Menu.SidebarSearch",
+        "gSettings.Menu.SearchAutofocus",
+        "gEnhancements.Mods.AlternateAssetsHotkey",
+        "gSettings.ImGuiScale",
+        CVAR_SDL_WINDOWED_FULLSCREEN,
+        CVAR_ENABLE_MULTI_VIEWPORTS,
+        "gSettings.Menu.Popout",
+    };
+    for (const char* key : classicOnly) {
+        if (widget.cVar && std::strcmp(widget.cVar, key) == 0) return false;
+    }
+    return true;
+}
+#endif
+
 uint32_t Menu::DrawSearchResults(std::string& menuSearchText) {
     auto menuThemeIndex = static_cast<UIWidgets::Colors>(CVarGetInteger("gSettings.Menu.Theme", defaultThemeIndex));
     ImGui::BeginChild("Search Results");
@@ -207,6 +261,9 @@ uint32_t Menu::DrawSearchResults(std::string& menuSearchText) {
             for (size_t i = 0; i < sidebar.columnWidgets.size(); i++) {
                 auto& column = sidebar.columnWidgets.at(i);
                 for (auto& info : column) {
+#ifdef __TVOS__
+                    if (!TVMenuSupportsWidget(info)) continue;
+#endif
                     if (info.type == WIDGET_SEARCH || info.type == WIDGET_SEPARATOR ||
                         info.type == WIDGET_SEPARATOR_TEXT || info.isHidden || info.hideInSearch) {
                         continue;
@@ -231,6 +288,9 @@ uint32_t Menu::DrawSearchResults(std::string& menuSearchText) {
         }
     }
     for (auto& entry : extraSearchWidgets) {
+#ifdef __TVOS__
+        if (!TVMenuSupportsWidget(entry.info)) continue;
+#endif
         if (entry.info.type == WIDGET_SEARCH || entry.info.type == WIDGET_SEPARATOR ||
             entry.info.type == WIDGET_SEPARATOR_TEXT || entry.info.isHidden || entry.info.hideInSearch) {
             continue;
@@ -264,6 +324,9 @@ std::unordered_map<uint32_t, disabledInfo>& Menu::GetDisabledMap() {
 }
 
 void Menu::MenuDrawItem(WidgetInfo& widget, uint32_t width, UIWidgets::Colors menuThemeIndex) {
+#ifdef __TVOS__
+    if (!TVMenuSupportsWidget(widget)) return;
+#endif
     disabledTempTooltip = "This setting is disabled because: \n\n";
     disabledValue = false;
     disabledTooltip = " ";
@@ -536,6 +599,15 @@ void Menu::MenuDrawItem(WidgetInfo& widget, uint32_t width, UIWidgets::Colors me
 }
 
 void Menu::Draw() {
+#ifdef __TVOS__
+    // Allow a local launch to preview the TV menu without a paired controller.
+    static bool previewRequested = std::getenv("TWO_SHIP_TVOS_MENU_PREVIEW") != nullptr;
+    if (previewRequested && gGameState && OTRGlobals::Instance->fontStandardLargest && ImGui::GetFrameCount() > 90) {
+        previewRequested = false;
+        if (!IsVisible()) ToggleVisibility();
+    }
+    if (!IsVisible() || CVarGetInteger("gSettings.Menu.TVLayout", 0) != 0 || !gGameState) TVSettings::Hide();
+#endif
     if (!IsVisible()) {
         return;
     }
@@ -544,6 +616,9 @@ void Menu::Draw() {
     SyncVisibilityConsoleVariable();
 }
 
+#ifdef __TVOS__
+#include "TVSettings.inc"
+#endif
 static bool freshOpen = true;
 void Menu::DrawElement() {
     if (OTRGlobals::Instance->fontStandardLargest == nullptr) {
@@ -630,6 +705,15 @@ void Menu::DrawElement() {
         headerIndex = menuOrder.at(0);
     }
 #ifdef __TVOS__
+    if (CVarGetInteger("gSettings.Menu.TVLayout", 0) == 0) {
+        DrawTVSettings(freshOpen);
+        freshOpen = false;
+        // Frame padding is always pushed. The full-screen menu also pushes its window border.
+        ImGui::PopStyleVar(popout ? 1 : 2);
+        ImGui::PopFont();
+        ImGui::End();
+        return;
+    }
     enum class TvosMenuNavigationRegion {
         Content,
         Sidebar,

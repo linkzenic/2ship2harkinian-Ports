@@ -112,6 +112,10 @@ if(CMAKE_SYSTEM_NAME MATCHES "iOS|tvOS")
     )
     if(TWO_SHIP_APPLE_TARGET STREQUAL "tvos")
         list(APPEND ship__
+            ios/TwoShipTVSettings.h
+            ios/TwoShipTVSettings.mm
+            ios/TwoShipTVOSRecovery.mm
+            ios/TwoShipTVOSRecovery.h
             ios/TwoShipTVOSFileServer.h
             ios/TwoShipTVOSFileServer.mm
             ios/TwoShipTVOSSetup.h
@@ -294,7 +298,7 @@ elseif(CMAKE_SYSTEM_NAME MATCHES "iOS|tvOS")
     target_link_libraries(${PROJECT_NAME} PRIVATE "-framework CloudKit")
     if(TWO_SHIP_APPLE_TARGET STREQUAL "tvos")
         target_compile_definitions(${PROJECT_NAME} PRIVATE "__TVOS__")
-        target_link_libraries(${PROJECT_NAME} PRIVATE "-framework Network" "-framework UIKit")
+        target_link_libraries(${PROJECT_NAME} PRIVATE "-framework Network" "-framework UIKit" z)
     else()
         target_link_libraries(${PROJECT_NAME} PRIVATE "-framework CoreText" "-framework UniformTypeIdentifiers" libzip::zip)
     endif()

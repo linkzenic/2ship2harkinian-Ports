@@ -1,4 +1,7 @@
 #import "TwoShipCloudFiles.h"
+#if defined(__TVOS__)
+#include "TwoShipTVOSRecovery.h"
+#endif
 #include "CloudSyncPolicy.h"
 #include "ship/Context.h"
 #import <CommonCrypto/CommonDigest.h>
@@ -271,7 +274,13 @@ NSSet<NSString*>* TwoShipCloudApplyDeletions(NSSet<NSString*>* paths, unsigned s
         if (!TwoShipCloud::SelectedPath(path.UTF8String, selection)) continue;
         NSURL* target = TwoShipCloudSafeURL(TwoShipCloudLocalRoot(), path);
         if (!target) continue;
-        if (![files fileExistsAtPath:target.path]) { [applied addObject:path]; continue; }
+        if (![files fileExistsAtPath:target.path]) {
+#if defined(__TVOS__)
+            TwoShipTVOS_RecordLocalFile(target.fileSystemRepresentation, true);
+#endif
+            [applied addObject:path];
+            continue;
+        }
         NSNumber* regular = nil;
         [target getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil];
         if (!regular.boolValue) continue;
@@ -282,7 +291,12 @@ NSSet<NSString*>* TwoShipCloudApplyDeletions(NSSet<NSString*>* paths, unsigned s
             NSURL* trash = [TwoShipCloudLocalRoot() URLByAppendingPathComponent:@"Conflicts/Deleted from iCloud Drive" isDirectory:YES];
             NSURL* backup = [[trash URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES] URLByAppendingPathComponent:path];
             if ([files createDirectoryAtURL:backup.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil] &&
-                [files moveItemAtURL:target toURL:backup error:nil]) [applied addObject:path];
+                [files moveItemAtURL:target toURL:backup error:nil]) {
+#if defined(__TVOS__)
+                TwoShipTVOS_RecordLocalFile(target.fileSystemRepresentation, true);
+#endif
+                [applied addObject:path];
+            }
         }
     }
     return applied;

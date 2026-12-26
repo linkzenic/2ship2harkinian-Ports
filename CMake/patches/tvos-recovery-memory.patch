@@ -1,0 +1,94 @@
+diff --git a/include/fast/TextureBudget.h b/include/fast/TextureBudget.h
+index 3a1951db..4bc7095c 100644
+--- a/include/fast/TextureBudget.h
++++ b/include/fast/TextureBudget.h
+@@ -16,6 +16,19 @@ constexpr uint64_t TextureBudgetBytes(uint64_t physicalBytes, int overrideMiB =
+     return physicalBytes == 0 ? 128 * MiB : std::clamp(physicalBytes / 32, 128 * MiB, 512 * MiB);
+ }
+ 
++// Keep room for archive decompression, shader compilation and scene transitions.
++// The sum of footprint and available memory is the current process allowance.
++constexpr uint64_t TVOSAdaptiveBudget(uint64_t footprint, uint64_t available, bool measured, bool urgent) {
++    constexpr uint64_t MiB = 1024 * 1024;
++    const uint64_t limit = measured ? std::min<uint64_t>(8192, footprint / MiB + available / MiB) : 2098;
++    const uint64_t extra = limit > 2098 ? limit - 2098 : 0;
++    const uint64_t reserve = std::min<uint64_t>(1024, 398 + extra / 4);
++    if (urgent || (measured && available < 96 * MiB)) return 32 * MiB;
++    if (!measured) return 128 * MiB;
++    if (available / MiB <= reserve) return std::clamp(available / 4, 32 * MiB, 128 * MiB);
++    return std::min<uint64_t>(768, 224 + extra / 4) * MiB;
++}
++
+ // Use process headroom rather than physical RAM on Apple TV.
+ constexpr uint64_t TVOSTextureBudgetBytes(uint64_t headroomBytes) {
+     constexpr uint64_t MiB = 1024 * 1024;
+diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
+index 99256c76..14b3da05 100644
+--- a/src/fast/interpreter.cpp
++++ b/src/fast/interpreter.cpp
+@@ -49,6 +49,22 @@
+ #elif defined(__TVOS__)
+ #include <mach/mach.h>
+ #include <os/proc.h>
++extern "C" bool TwoShipTVOS_MemoryPressure();
++static uint64_t TVOSBudget() {
++    task_vm_info_data_t vm{};
++    mach_msg_type_number_t size = TASK_VM_INFO_COUNT;
++    const bool measured = task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vm), &size)
++                          == KERN_SUCCESS && size >= TASK_VM_INFO_REV1_COUNT;
++    const auto available = os_proc_available_memory();
++    const auto target = Fast::TVOSAdaptiveBudget(vm.phys_footprint, available, measured, TwoShipTVOS_MemoryPressure());
++    static uint64_t previous = 0;
++    if (previous != target && (previous == 0 || target / (32 << 20) != previous / (32 << 20))) {
++        SPDLOG_INFO("tvOS: footprint {} MiB, available {} MiB, texture target {} MiB",
++                    vm.phys_footprint >> 20, available >> 20, target >> 20);
++        previous = target;
++    }
++    return target;
++}
+ #endif
+ 
+ #ifdef _WIN32
+@@ -5072,7 +5088,7 @@ void Interpreter::Init(class GfxWindowBackend* wapi, class GfxRenderingAPI* rapi
+                 mTextureBudgetBytes == UINT64_MAX ? -1 : int64_t(mTextureBudgetBytes / (1024 * 1024)),
+                 overrideMiB, TEXTURE_CACHE_MAX_SIZE);
+ #elif defined(__TVOS__)
+-    mTextureBudgetBytes = TVOSTextureBudgetBytes(os_proc_available_memory());
++    mTextureBudgetBytes = TVOSBudget();
+     SPDLOG_INFO("Apple TV GPU texture budget: {} MiB", mTextureBudgetBytes / (1024 * 1024));
+ #endif
+ 
+@@ -5302,7 +5319,7 @@ void Interpreter::UploadCachedTexture(const uint8_t* pixels, uint32_t width, uin
+ void Interpreter::TrimTextureCache() {
+ #if defined(__ANDROID__) || defined(__TVOS__)
+ #if defined(__TVOS__)
+-    if (mTextureFrame % 30 == 0) mTextureBudgetBytes = TVOSTextureBudgetBytes(os_proc_available_memory());
++    if (mTextureFrame % 30 == 0 || TwoShipTVOS_MemoryPressure()) mTextureBudgetBytes = TVOSBudget();
+ #endif
+     uint64_t used = 0;
+     for (const auto& [key, texture] : mTextureCache.map) {
+diff --git a/src/ship/config/Config.cpp b/src/ship/config/Config.cpp
+index b7a9eee6..59f95841 100644
+--- a/src/ship/config/Config.cpp
++++ b/src/ship/config/Config.cpp
+@@ -9,6 +9,9 @@
+ #include "ship/utils/StringHelper.h"
+ #include "ship/Context.h"
+ 
++#if defined(__TVOS__)
++extern "C" void TwoShipTVOS_RecordLocalFile(const char*, bool);
++#endif
+ namespace fs = std::filesystem;
+ 
+ namespace Ship {
+@@ -215,6 +218,10 @@ void Config::Save() {
+     std::ofstream file(mPath);
+     mNestedJson = mFlattenedJson.unflatten();
+     file << mNestedJson.dump(4);
++#if defined(__TVOS__)
++    file.close();
++    if (file) TwoShipTVOS_RecordLocalFile(mPath.c_str(), false);
++#endif
+ }
+ 
+ template <typename T> std::vector<T> Config::GetArray(const std::string& key) {

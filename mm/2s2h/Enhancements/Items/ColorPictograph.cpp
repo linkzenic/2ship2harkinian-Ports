@@ -1,3 +1,6 @@
+#ifdef __TVOS__
+#include "ios/TwoShipTVOSRecovery.h"
+#endif
 #include <libultraship/bridge/consolevariablebridge.h>
 #include "2s2h/GameInteractor/GameInteractor.h"
 #include "2s2h/ShipInit.hpp"
@@ -68,7 +71,11 @@ void SavePictoPng() {
     png_write_end(png, nullptr);
 
     png_destroy_write_struct(&png, &info);
-    fclose(fp);
+    if (fclose(fp) == 0) {
+#ifdef __TVOS__
+        TwoShipTVOS_RecordLocalFile(path.c_str(), false);
+#endif
+    }
 }
 
 void LoadPictoPNG() {

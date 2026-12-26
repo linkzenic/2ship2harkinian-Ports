@@ -19,6 +19,9 @@ class Menu : public GuiWindow {
 
     void InitElement() override;
     void DrawElement() override;
+#ifdef __TVOS__
+    void DrawTVSettings(bool opening);
+#endif
     void UpdateElement() override;
     void Draw() override;
     void InsertSidebarSearch();

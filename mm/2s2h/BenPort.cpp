@@ -84,6 +84,7 @@ CrowdControl* CrowdControl::Instance;
 #endif
 #if defined(__TVOS__)
 #include "../ios/TwoShipTVOSFileServer.h"
+#include "../ios/TwoShipTVOSRecovery.h"
 #include "../ios/TwoShipTVOSSetup.h"
 #endif
 #endif
@@ -236,7 +237,13 @@ OTRGlobals::OTRGlobals() {
                               portArchiveVersion.patch == gBuildVersionPatch;
 
 #if defined(__IOS__)
+#if defined(__TVOS__)
+    TwoShipTVOS_RestoreLocalFiles(Ship::Context::GetAppDirectoryPath(appShortName).c_str());
+#endif
     TwoShipICloudSync_ApplyAtLaunch();
+#if defined(__TVOS__)
+    TwoShipTVOS_RefreshLocalRecovery();
+#endif
 #endif
     context->InitConfiguration();
     context->InitConsoleVariables();

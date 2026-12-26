@@ -8,6 +8,7 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include <imgui.h>
 #include <unordered_map>
+#include <map>
 #include <memory>
 #include "2s2h/ShipUtils.h"
 #include "2s2h/ShipInit.hpp"
@@ -1189,6 +1190,7 @@ void DrawFlagTableArray16(const FlagTable& flagTable, uint16_t& flags);
 void DrawFlagTableArray16(const FlagTable& flagTable, uint16_t row, uint16_t& flags);
 void DrawFlagTableArray8(const FlagTable& flagTable, uint16_t row, uint8_t& flags);
 void DrawFlagTableArray8Mask(const FlagTable& flagTable, uint16_t row, uint8_t& flags);
+extern std::map<std::string, int32_t> buttonMap;
 bool BtnSelector(const char* label, int32_t* value, const BtnSelectorOptions& options);
 bool CVarBtnSelector(const char* label, const char* cvarName, const BtnSelectorOptions& options);
 } // namespace UIWidgets
