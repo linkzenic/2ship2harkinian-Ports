@@ -51,7 +51,7 @@ jobs:
           guard() {
             draft | jq -e --arg sha "$SHA" --arg tag "$TAG" '
               .draft and .tag_name==$tag and .target_commitish==$sha and .author.login=="linkzenic" and
-              .title=="2 Ship 2 Harkinian v5.0.1.ports.11 — Modern Menus"
+              .name=="2 Ship 2 Harkinian v5.0.1.ports.11 — Modern Menus"
             ' >/dev/null
           }
           guard
