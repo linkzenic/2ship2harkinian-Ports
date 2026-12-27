@@ -6,6 +6,7 @@
 #include <GLES3/gl3.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
+#include <sys/system_properties.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -23,6 +24,7 @@ using Window=std::shared_ptr<ANativeWindow>;
 std::mutex displayMutex;
 Window output;
 std::array<float,16> layout{};
+std::array<uint8_t,96*48> labelPixels{};
 int generation=0, latest=0, shownPage=-1, session=-1;
 bool forceReadback=false;
 
@@ -77,11 +79,21 @@ void main(){
         if(high.x<=low.x){gl_Position=vec4(2.,2.,0.,1.);uv=vec2(0.);return;}
         vec2 span=high-low;
         vec2 room=b.zw-b.xy;
-        vec2 size=span*min(room.x/span.x,room.y/span.y);
+        // Portrait zoom comes from the form's camera, never from the silhouette.
+        const float portraitScale=.34;
+        vec2 size=span*(fit==3 ? portraitScale : min(room.x/span.x,room.y/span.y));
         vec2 origin=b.xy+(room-size)*.5;
-        if(fit==2)origin.y=b.w-size.y;
+        if(fit==2 || fit==3)origin.y=b.w-size.y;
+        if(fit==3)origin.x=(b.x+b.z)*.5+(low.x-320.)*portraitScale;
+        if(fit==4){
+            // Match the map's bottom-aligned fit, and sit just above its top edge.
+            float mapTop=b.w-size.y, mid=(b.x+b.z)*.5;
+            b=vec4(mid-12.,mapTop-14.,mid+12.,mapTop-2.);
+            a=vec4(0.,0.,320.,240.);
+        } else {
         b=vec4(origin,origin+size);
         a=vec4(low,high)*.5;
+        }
     }
     uv=mix(a.xy,a.zw,p)/vec2(320.,240.);
     vec2 pos=mix(b.xy,b.zw,p)/vec2(160.,144.)-1.;
@@ -92,9 +104,11 @@ precision highp float;
 in highp vec2 uv;
 uniform highp sampler2D layer;
 uniform highp sampler2D paper;
+uniform highp sampler2D label;
 uniform int mode;
 out vec4 result;
 void main(){
+    if(mode==5){float a=texture(label,uv).r;result=vec4(vec3(1.,.898,.659)*a,a);return;}
     vec4 c=texture(layer,uv);
     vec3 clear=texelFetch(layer,ivec2(0),0).rgb;
     bool empty=all(equal(floor(c.rgb*31.+.5),floor(clear*31.+.5)));
@@ -144,6 +158,7 @@ GLuint Texture(int width,int height) {
 
 struct Compositor {
     GLuint scanProgram=0, program=0, rows=0, rowFbo=0;
+    bool measuredPortrait=false;
 
     bool init() {
         program=Program(vertex,fragment);
@@ -159,6 +174,20 @@ struct Compositor {
         glUniform1i(glGetUniformLocation(program,"layer"),0);
         glUniform1i(glGetUniformLocation(program,"bounds"),1);
         glUniform1i(glGetUniformLocation(program,"paper"),2);
+        glUniform1i(glGetUniformLocation(program,"label"),3);
+        GLuint labelTex=0;
+        glGenTextures(1,&labelTex);
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D,labelTex);
+        {
+            std::lock_guard guard(displayMutex);
+            glTexImage2D(GL_TEXTURE_2D,0,GL_R8,96,48,0,GL_RED,GL_UNSIGNED_BYTE,labelPixels.data());
+        }
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glActiveTexture(GL_TEXTURE0);
         glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
         glDisable(GL_DITHER);
         return true;
@@ -176,14 +205,29 @@ struct Compositor {
         auto drawRect=[&](int slot, Rect src,Rect dst,int mode=0,int fit=0) {
             if (!f.textures[slot]) return;
             glBindTexture(GL_TEXTURE_2D,f.textures[slot]);
-            if (fit) {
+            if (fit && fit!=4) {
                 glBindFramebuffer(GL_FRAMEBUFFER,rowFbo);
                 glViewport(0,0,LayerHeight,1);
                 glUseProgram(scanProgram);
                 glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+                // Explicit on-device diagnostic only; normal gameplay never reads back bounds.
+                char trace[PROP_VALUE_MAX]{};
+                if(slot==Frame::Doll && __system_property_get("log.tag.2ShipSoles",trace) && trace[0]=='D') {
+                    if(!measuredPortrait) {
+                        std::array<uint8_t,LayerHeight*4> limits{};
+                        glReadPixels(0,0,LayerHeight,1,GL_RGBA,GL_UNSIGNED_BYTE,limits.data());
+                        int first=LayerHeight,last=-1;
+                        for(int y=0;y<LayerHeight;++y) if(limits[y*4+2] || limits[y*4+3]) {
+                            first=std::min(first,y); last=y;
+                        }
+                        __android_log_print(ANDROID_LOG_DEBUG,"2ShipSoles","Portrait occupies rows %d..%d of %d",first,last,LayerHeight);
+                        measuredPortrait=true;
+                    }
+                } else if(slot==Frame::Doll) measuredPortrait=false;
                 glBindFramebuffer(GL_FRAMEBUFFER,0);
                 glEnable(GL_BLEND);
             }
+            if(fit==4) glEnable(GL_BLEND); // reuse the preceding map draw's bounds
             glViewport(0,0,Width,OutHeight);
             glUseProgram(program);
             glUniform4fv(glGetUniformLocation(program,"src"),1,src.data());
@@ -206,10 +250,15 @@ struct Compositor {
         if (rects[11]>rects[9]) drawRect(Frame::Hud,rect(8),rect(12));
         drawRect(Frame::Hud,{70,80,310,240},{32,91.33333f,288,262},1);
         drawRect(Frame::Hud,{25,205,43,223},{253,75.33333f,267.4f,89.73333f});
-        // Fit inside the dark interior, below both headings and left of the
-        // dungeon floor rail. Keep Link's feet on the bottom of the gear column.
-        drawRect(Frame::Map,{},f.dungeon?Rect{177,123,245,235}:Rect{178,123,268,235},4,1);
-        drawRect(Frame::Doll,{},{109,126,169,234},4,2);
+        // Align the visible map edge with the mannequin, even for a short, wide map.
+        // Keep the narrower dungeon map clear of the floor selector.
+        constexpr float mapBaseline=234.f;
+        Rect mapRect=f.dungeon?Rect{144,140,268,246}:Rect{178,123,268,mapBaseline};
+        drawRect(Frame::Map,{},mapRect,4,f.dungeon?1:2);
+        if (!f.dungeon) {
+            drawRect(Frame::Map,{},mapRect,5,4);
+            drawRect(Frame::Doll,{},{109,126,169,mapBaseline},4,3);
+        }
         drawRect(Frame::Clock,{},{91.5f,53.33333f,228.5f,91.33333f},4,2);
     }
 };
@@ -530,6 +579,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_geometry(JN
     if (env->GetArrayLength(data)!=layout.size()) return;
     std::lock_guard guard(displayMutex);
     env->GetFloatArrayRegion(data,0,layout.size(),layout.data());
+}
+extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_mapLabel(JNIEnv* env,jclass,jbyteArray data) {
+    if (env->GetArrayLength(data)!=labelPixels.size()) return;
+    std::lock_guard guard(displayMutex);
+    env->GetByteArrayRegion(data,0,labelPixels.size(),reinterpret_cast<jbyte*>(labelPixels.data()));
 }
 } // namespace DashboardRenderer
 #endif

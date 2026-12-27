@@ -2122,22 +2122,68 @@ void Player_DrawImpl(PlayState* play, void** skeleton, Vec3s* jointTable, s32 dL
 }
 
 #ifdef __ANDROID__
-// Borrow the current pose, not the gameplay callbacks that update colliders and effects.
+// Equipment preview: resolve only the limbs belonging to the displayed gear.
+// Never borrow the active item's hand lists (bow, instrument, transformation, etc.).
 static s32 DashboardLimb(PlayState* play, s32 limb, Gfx** dl, Vec3f* pos, Vec3s* rot, Actor* actor) {
     Player* p = (Player*)actor;
-    if (limb == PLAYER_LIMB_WAIST && p->waistDLists) *dl = p->waistDLists[0];
-    if (limb == PLAYER_LIMB_LEFT_HAND && p->leftHandDLists) *dl = p->leftHandDLists[0];
-    if (limb == PLAYER_LIMB_RIGHT_HAND && p->rightHandDLists) *dl = p->rightHandDLists[0];
-    if (limb == PLAYER_LIMB_SHEATH && p->sheathDLists) *dl = p->sheathDLists[0];
+    int index = 2 * p->transformation;
+    int sword = GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD);
+    int armed = p->transformation == PLAYER_FORM_HUMAN && sword > 0 && sword <= EQUIP_VALUE_SWORD_GILDED;
+    if (limb == PLAYER_LIMB_WAIST && !Player_IsCustomLinkModel(p)) *dl = gPlayerWaistDLs[index];
+    if (limb == PLAYER_LIMB_LEFT_HAND)
+        *dl = p->transformation == PLAYER_FORM_FIERCE_DEITY
+            ? gPlayerLeftHandTwoHandSwordDLs[index] : gPlayerLeftHandOpenDLs[index];
+    if (limb == PLAYER_LIMB_RIGHT_HAND)
+        *dl = gPlayerRightHandOpenDLs[index];
+    if (limb == PLAYER_LIMB_SHEATH)
+        *dl = armed ? gPlayerSheathedSwords[2 * (sword - 1)] : gPlayerSheath14DLs[index];
     return 0;
 }
 
+// Use the same sheath attachment as MM's gameplay model, without its
+// post-limb callback (which also writes collision and gameplay state).
+static void DashboardGear(PlayState* play, s32 limb, Gfx** drawn, Gfx** original, Vec3s* rot, Actor* actor) {
+    int shield = GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SHIELD);
+    if (limb != PLAYER_LIMB_SHEATH || !*drawn || ((Player*)actor)->transformation != PLAYER_FORM_HUMAN ||
+        shield <= PLAYER_SHIELD_NONE || shield >= PLAYER_SHIELD_MAX) return;
+    OPEN_DISPS(play->state.gfxCtx);
+    gSPDisplayList(POLY_OPA_DISP++, gPlayerShields[2 * (shield - 1)]);
+    CLOSE_DISPS(play->state.gfxCtx);
+}
+
+// Fixed equipment poses, in the local axes of each form's idle rig. Use the
+// resource only as a neutral joint basis, never the live player's joints.
+typedef struct {
+    const char* rig;
+    s16 chestTurn, headTurn, headTilt, leftArm, rightArm;
+    f32 halfHeight, centerY;
+} DashboardPose;
+static const DashboardPose sDashboardPoses[PLAYER_FORM_MAX] = {
+    [PLAYER_FORM_HUMAN]       = { gPlayerAnim_link_normal_wait_free,    0x280, -0x280,      0,   0x180, -0x180, 35, 0 },
+    // Leave headroom for the leaf crown and long cap before the portrait is composited.
+    [PLAYER_FORM_DEKU]        = { gPlayerAnim_link_normal_wait_free,   -0x380,  0x380, -0x280,   0x500, -0x500, 40, 8 },
+    [PLAYER_FORM_GORON]       = { gPlayerAnim_pg_wait,                      0,      0, -0x140,   0x400, -0x400, 72, 14 },
+    [PLAYER_FORM_ZORA]        = { gPlayerAnim_pz_wait,                  0x480, -0x480,  0x100,   0x540, -0x300, 54, 14 },
+    [PLAYER_FORM_FIERCE_DEITY]= { gPlayerAnim_link_fighter_wait_long,  -0x500,  0x500,      0,  -0x380,  0x180, 60, 15 },
+};
+
 // The gear preview should not inherit night, fog or the last scene light.
 static Lights1 sDashboardLights = gdSPDefLights1(168, 168, 168, 116, 116, 116, 32, 52, 100);
-void Player_DrawDashboardDoll(PlayState* play, int yaw) {
+int Player_DrawDashboardDoll(PlayState* play, int yaw) {
     Player* p = GET_PLAYER(play);
-    if (!p->skelAnime.skeleton || !p->skelAnime.jointTable || !p->actor.draw ||
-        p->transformation != GET_PLAYER_FORM || !p->skelAnime.dListCount) return;
+    if (!p || !p->skelAnime.skeleton || !p->actor.draw || p->transformation >= PLAYER_FORM_MAX ||
+        p->transformation != GET_PLAYER_FORM || p->skelAnime.limbCount != PLAYER_LIMB_MAX || !p->skelAnime.dListCount) return 0;
+    const DashboardPose* display = &sDashboardPoses[p->transformation];
+    PlayerAnimationHeader* animation = (PlayerAnimationHeader*)ResourceMgr_LoadAnimByName(display->rig);
+    if (!animation || animation->common.frameCount < 1 || !animation->segmentVoid) return 0;
+    PlayerAnimationFrame pose;
+    memcpy(pose.frameTable, animation->segmentVoid, sizeof(pose.frameTable));
+    pose.frameTable[PLAYER_LIMB_UPPER_ROOT].y += display->chestTurn;
+    pose.frameTable[PLAYER_LIMB_HEAD].y += display->headTurn;
+    pose.frameTable[PLAYER_LIMB_HEAD].z += display->headTilt;
+    pose.frameTable[PLAYER_LIMB_LEFT_SHOULDER].z += display->leftArm;
+    pose.frameTable[PLAYER_LIMB_RIGHT_SHOULDER].z += display->rightArm;
+    pose.appearanceInfo = 0;
     GraphicsContext* ctx = play->state.gfxCtx;
     OPEN_DISPS(ctx);
     Gfx* branch = POLY_OPA_DISP++;
@@ -2146,10 +2192,10 @@ void Player_DrawDashboardDoll(PlayState* play, int yaw) {
     *vp = (Vp){ .vp = { {640,480,511,0}, {640,480,511,0} } };
     Mtx* projection = GRAPH_ALLOC(ctx, sizeof(Mtx));
     Mtx* camera = GRAPH_ALLOC(ctx, sizeof(Mtx));
-    u16 norm;
-    guPerspective(projection, &norm, 45, 4.f/3.f, 1, 500, 1);
-    // Fill more of the capture rather than magnifying a small central crop.
-    guLookAt(camera, 0, 0, p->transformation == PLAYER_FORM_HUMAN ? 82 : 110, 0, 0, 0, 0, 1, 0);
+    // A level, orthographic camera keeps vertical coordinates invariant under yaw.
+    f32 h = display->halfHeight, w = h * (4.f / 3.f);
+    guOrtho(projection, -w, w, -h, h, 1, 500, 1);
+    guLookAt(camera, 0, display->centerY, 200, 0, display->centerY, 0, 0, 1, 0);
     Gfx_SetupDL25_Opa(ctx);
     gSPViewport(POLY_OPA_DISP++, vp);
     gDPSetScissor(POLY_OPA_DISP++, G_SC_NON_INTERLACE, 0, 0, 320, 240);
@@ -2161,12 +2207,14 @@ void Player_DrawDashboardDoll(PlayState* play, int yaw) {
     Matrix_Translate(0, -24, 0, MTXMODE_NEW);
     Matrix_RotateYS((s16)yaw, MTXMODE_APPLY);
     Matrix_Scale(.01f,.01f,.01f,MTXMODE_APPLY);
-    Player_DrawImpl(play, p->skelAnime.skeleton, p->skelAnime.jointTable, p->skelAnime.dListCount, 0,
-                    p->transformation, 0, p->actor.shape.face, DashboardLimb, NULL, &p->actor);
+    gSPSegment(POLY_OPA_DISP++, 0x0C, gCullBackDList);
+    Player_DrawImpl(play, p->skelAnime.skeleton, pose.frameTable, p->skelAnime.dListCount, 0,
+                    p->transformation, 0, PLAYER_FACE_NEUTRAL, DashboardLimb, DashboardGear, &p->actor);
     Matrix_Pop();
     gSPEndDisplayList(POLY_OPA_DISP++);
     Graph_BranchDlist(branch, POLY_OPA_DISP);
     CLOSE_DISPS(ctx);
+    return 1;
 }
 #endif
 

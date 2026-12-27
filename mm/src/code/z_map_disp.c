@@ -2115,7 +2115,7 @@ typedef struct {
  *
  * @param play
  */
-void MapDisp_DrawDungeonMap(PlayState* play) {
+static void MapDisp_DrawDungeonFloorContents(PlayState* play) {
     static MapCustomPosOffset sCustomMapOffset[] = {
         { SCENE_MITURIN, 0, -10 },
         { SCENE_MITURIN_BS, 0, -10 },
@@ -2127,10 +2127,6 @@ void MapDisp_DrawDungeonMap(PlayState* play) {
     s32 dungeonSceneSharedIndex = 0;
     s32 offsetX = 0;
     s32 offsetY = 0;
-
-    if (MapDisp_SkipDrawDungeonMap(play)) {
-        return;
-    }
 
     if (Map_IsInBossScene(play)) {
         switch (play->sceneId) {
@@ -2190,6 +2186,10 @@ void MapDisp_DrawDungeonMap(PlayState* play) {
     }
 }
 
+void MapDisp_DrawDungeonMap(PlayState* play) {
+    if (!MapDisp_SkipDrawDungeonMap(play)) MapDisp_DrawDungeonFloorContents(play);
+}
+
 #ifdef __ANDROID__
 // Reuse the pause map's room, exit and compass lists. Never advance the real pause cursor.
 int MapDisp_DashboardFloors(PlayState* play, int* labels) {
@@ -2222,12 +2222,7 @@ int MapDisp_DashboardDraw(PlayState* play, int requested) {
     OPEN_DISPS(play->state.gfxCtx);
     Gfx* branch = POLY_OPA_DISP++;
     gSPDisplayList(OVERLAY_DISP++, branch + 1);
-    MapDisp_DrawRooms(play, 100, 70, 120, 100, 1.0f / 80, gSaveContext.mapIndex);
-    MapDisp_DrawRoomExits(play, 100, 70, 120, 100, 1.0f / 80, gSaveContext.mapIndex);
-    MapDisp_DrawBossIcon(play, 100, 70, 120, 100, 1.0f / 80, gSaveContext.mapIndex);
-    if (CHECK_DUNGEON_ITEM(DUNGEON_COMPASS, gSaveContext.mapIndex)) {
-        MapDisp_DrawChests(play, 100, 70, 120, 100, 1.0f / 80);
-    }
+    MapDisp_DrawDungeonFloorContents(play);
     gSPEndDisplayList(POLY_OPA_DISP++);
     Graph_BranchDlist(branch, POLY_OPA_DISP);
     CLOSE_DISPS(play->state.gfxCtx);

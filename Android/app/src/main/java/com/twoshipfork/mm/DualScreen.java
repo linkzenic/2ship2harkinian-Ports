@@ -30,14 +30,18 @@ final class DualScreen implements DisplayManager.DisplayListener {
     private final DisplayManager displays;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private DashboardWindow window;
-    private final int[] state = new int[114];
-    private final int[] lastDrawnState = new int[114];
+    private static final int IN_DUNGEON=114, SMALL_KEYS=115, FAIRIES=116;
+    private final int[] state = new int[FAIRIES+1];
+    private final int[] lastDrawnState = new int[state.length];
     private boolean hasDrawnState;
+    // App startup is distinct from a new scene or a recreated presentation surface.
+    private static boolean hasPresentedGame;
     private boolean resumed, navigating, controllerNavigation, selectingTarget, stickNeutral = true;
     private int armed = -1, cell, target, sequence = -1, dashboardSession = -1, pageIndex;
     private static final String[] TAB_NAMES = {"Map", "Items", "Masks", "Quest", "Notebook"};
     static native void output(Surface target, boolean readback);
     static native void geometry(float[] rects);
+    static native void mapLabel(byte[] alpha);
     static native boolean enabled();
     static native void surface(boolean ready);
     static native void page(int selected);
@@ -86,7 +90,9 @@ final class DualScreen implements DisplayManager.DisplayListener {
                 }
                 boolean frameChanged = next != sequence;
                 sequence = next;
-                activity.setDualScreenOverlayHidden(sequence > 0 && state[83] != 0);
+                if (next > 0 && state[0] >= 0) hasPresentedGame = true;
+                // A transformation temporarily blocks equipping; it doesn't exit gameplay.
+                activity.setDualScreenOverlayHidden(state[0] >= 0);
                 if (stateChanged || frameChanged) {
                     window.dashboard.invalidate();
                 }
@@ -97,6 +103,19 @@ final class DualScreen implements DisplayManager.DisplayListener {
     DualScreen(MainActivity activity) {
         this.activity = activity;
         displays = (DisplayManager) activity.getSystemService(Context.DISPLAY_SERVICE);
+        // Rasterize once with the same face and size as "Gear". The GPU places
+        // this label against the visible map, which varies by scene and floor.
+        android.graphics.Bitmap label=android.graphics.Bitmap.createBitmap(96,48,android.graphics.Bitmap.Config.ALPHA_8);
+        Paint ink=new Paint(Paint.ANTI_ALIAS_FLAG);
+        ink.setTypeface(android.graphics.Typeface.create("serif",android.graphics.Typeface.BOLD));
+        ink.setColor(Color.WHITE);
+        ink.setTextSize(32);
+        ink.setTextAlign(Paint.Align.CENTER);
+        new Canvas(label).drawText("Map",48,33,ink);
+        java.nio.ByteBuffer alpha=java.nio.ByteBuffer.allocate(label.getByteCount());
+        label.copyPixelsToBuffer(alpha);
+        mapLabel(alpha.array());
+        label.recycle();
     }
     void resume() {
         if (resumed) return;
@@ -423,7 +442,7 @@ final class DualScreen implements DisplayManager.DisplayListener {
             canvas.save(); canvas.translate(left,top); canvas.scale(scale,scale);
             paint.setColor(Color.WHITE);
             if (sequence <= 0 || state[0] < 0) {
-                loadingIcon.draw(canvas);
+                if (!hasPresentedGame) loadingIcon.draw(canvas);
                 canvas.restore();
                 return;
             }
@@ -441,12 +460,20 @@ final class DualScreen implements DisplayManager.DisplayListener {
                     android.graphics.Typeface original=paint.getTypeface();
                     paint.setTypeface(android.graphics.Typeface.create("sans-serif",android.graphics.Typeface.NORMAL));
                     paint.setShadowLayer(1.1f,.65f,.8f,0x85000000);
-                    centered(canvas,"MAP",160,page.top+17,0xff201b12,16);
+                    // Centers of the dungeon and overworld map columns in DashboardRenderer.
+                    float mapCenter = state[86]>=0 && state[85]!=0 ? 211f : 223f;
+                    if (state[IN_DUNGEON]==0) centered(canvas,"MAP",160,page.top+17,0xff201b12,16);
                     paint.clearShadowLayer();
                     paint.setTypeface(original);
-                    if (pageIndex==0) {
+                    if (state[IN_DUNGEON]!=0) {
+                        if(state[85]==0) centered(canvas,"Map off",206,190,0xffffe5a8,8);
+                        paint.setShadowLayer(1,.6f,.7f,Color.BLACK);
+                        text(canvas,"×"+state[SMALL_KEYS],pageX(92),pageY(173),Color.WHITE,8);
+                        text(canvas,state[FAIRIES]+"/15",pageX(92),pageY(197),Color.WHITE,8);
+                        paint.clearShadowLayer();
+                    } else {
                         centered(canvas,"Gear",pageX(74),pageY(106),0xffffe5a8,8);
-                        centered(canvas,state[85]==0?"Map off":"Map",pageX(state[86]>=0?208:219),pageY(106),0xffffe5a8,8);
+                        if (state[85]==0) centered(canvas,"Map off",mapCenter,pageY(106),0xffffe5a8,8);
                         paint.setStyle(Paint.Style.STROKE);
                         paint.setStrokeWidth(.75f);
                         paint.setColor(0xffac925c);
@@ -455,7 +482,6 @@ final class DualScreen implements DisplayManager.DisplayListener {
                             canvas.drawRoundRect(x-13,y-12,x+13,y+12,3,3,paint);
                         }
                         paint.setStyle(Paint.Style.FILL);
-                        floors(canvas,0,0);
                     }
                 }
                 if (pageIndex == 1 || pageIndex == 2) {
@@ -472,7 +498,7 @@ final class DualScreen implements DisplayManager.DisplayListener {
                         }
                         paint.setStyle(Paint.Style.FILL);
                     }
-                    String prompt = state[97]!=pageIndex ? "Loading…" : selectingTarget ? "Choose a HUD slot" : armed>=0 ? "Choose an item" :
+                    String prompt = state[97]!=pageIndex ? "Loading…" : selectingTarget ? (controllerNavigation ? "Choose a HUD slot" : "Tap a highlighted button above") : armed>=0 ? "Choose an item" :
                             state[54]<0 ? "Cannot equip this item here" : controllerNavigation ? "Paused • B to return" : "";
                     centered(canvas,prompt,160,page.top+22,Color.WHITE,8);
                 }
@@ -510,21 +536,17 @@ final class DualScreen implements DisplayManager.DisplayListener {
             }
             return -1;
         }
-        private boolean floors(Canvas c, float x, float y) {
+        private boolean tapFloor(float x, float y) {
             if (state[86] < 0 || state[85] == 0) return false;
-            int row = 0;
-            for (int i=5; i>=-1; --i) {
-                if (i>=0 && state[88+i]==0) continue;
-                float y0=111+row++*15;
-                RectF rect=new RectF(pageX(242),pageY(y0),pageX(268),pageY(y0+14));
-                if (c == null) {
-                    if (rect.contains(x,y)) { floor(i); return true; }
-                } else {
-                    paint.setColor(i==state[87]?0xff465970:0xff293342);
-                    c.drawRoundRect(rect,2,2,paint);
-                    String name=i<0?"Live":state[88+i]>0?state[88+i]+"F":"B"+(-state[88+i]);
-                    centered(c,name+(i==state[86]?" •":""),rect.centerX(),rect.centerY()+3,Color.WHITE,8);
-                }
+            int row = 0, entries=0;
+            for(int i=0;i<5;++i) if(state[88+i]!=0) entries++;
+            for (int i=4; i>=0; --i) {
+                if (state[88+i]==0) continue;
+                // Match the native floor buttons, including a five-storey dungeon.
+                int cx=entries<=3?94:74+40*(row/3);
+                float y0=106+(row++%3)*17;
+                RectF rect=new RectF(pageX(cx-20),pageY(y0-1),pageX(cx+20),pageY(y0+16));
+                if (rect.contains(x,y)) { floor(i); return true; }
             }
             return false;
         }
@@ -605,7 +627,8 @@ final class DualScreen implements DisplayManager.DisplayListener {
             float size=Math.min(10, page.width()*.38f/paint.measureText(title)*10);
             centered(canvas,title,x,y+11,0xfffff1cc,size);
         }
-        private boolean draggingLink;
+        private int dollPointer = -1;
+        private float dragRemainder;
         @Override public boolean onTouchEvent(MotionEvent event) {
             int action=event.getActionMasked();
             if (action==MotionEvent.ACTION_DOWN) {
@@ -664,16 +687,36 @@ final class DualScreen implements DisplayManager.DisplayListener {
                 bookStartX=(event.getX()-left)/scale;
                 bookStartY=(event.getY()-top)/scale;
             }
-            if (pageIndex == 0 && scale > 0) {
-                if (event.getActionMasked()==MotionEvent.ACTION_DOWN) {
-                    lastX=event.getX();
-                    float px=(lastX-left)/scale, py=(event.getY()-top)/scale;
-                    draggingLink=px>=pageX(78) && px<pageX(148) && py>=pageY(104) && py<pageY(230);
+            if (action == MotionEvent.ACTION_DOWN) {
+                dollPointer = -1;
+                if (pageIndex == 0 && state[IN_DUNGEON]==0 && scale > 0 && state[83] != 0) {
+                    lastX = event.getX();
+                    float x = (lastX-left)/scale, y = (event.getY()-top)/scale;
+                    // DashboardRenderer's doll destination is (109,126)-(169,234),
+                    // already in dashboard coordinates, not pause-page coordinates.
+                    if (x >= 99 && x <= 179 && y >= 116 && y <= 244) {
+                        dollPointer = event.getPointerId(0);
+                        dragRemainder = 0;
+                    }
                 }
-                if (draggingLink && event.getActionMasked()==MotionEvent.ACTION_MOVE) {
-                    rotate(Math.round((event.getX()-lastX)*270/scale));
-                    lastX=event.getX();
+            }
+            if (dollPointer >= 0) {
+                int i = event.findPointerIndex(dollPointer);
+                if (action == MotionEvent.ACTION_CANCEL || i < 0 || pageIndex != 0 || scale <= 0) {
+                    dollPointer = -1;
+                    return true;
                 }
+                if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP ||
+                    (action == MotionEvent.ACTION_POINTER_UP && event.getActionIndex() == i)) {
+                    float x = event.getX(i);
+                    float travel = (x-lastX)*420f/scale + dragRemainder;
+                    int delta = Math.round(travel);
+                    if (delta != 0) rotate(delta);
+                    lastX = x;
+                    dragRemainder = travel-delta;
+                    if (action != MotionEvent.ACTION_MOVE) dollPointer = -1;
+                }
+                return true;
             }
             if (scale <= 0 || event.getActionMasked()!=MotionEvent.ACTION_UP || sequence<=0) return true;
             float x=(event.getX()-left)/scale, y=(event.getY()-top)/scale;
@@ -683,7 +726,7 @@ final class DualScreen implements DisplayManager.DisplayListener {
                 return true;
             }
             if (state[83]==0 || state[97]!=pageIndex) return true;
-            if (pageIndex==0 && floors(null,x,y)) return true;
+            if (pageIndex==0 && tapFloor(x,y)) return true;
             if (pageIndex==4) {
                 if (bookRect.contains(x,y) && (state[98] & (1<<18))!=0) {
                     float dx=x-bookStartX,dy=y-bookStartY;

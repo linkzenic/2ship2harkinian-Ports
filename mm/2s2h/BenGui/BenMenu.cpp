@@ -1348,6 +1348,12 @@ void BenMenu::AddSettings() {
     path.sidebarName = "Touch Controls";
     path.column = SECTION_COLUMN_1;
     AddSidebarEntry("Settings", "Touch Controls", 2);
+    AddWidget(path, "Disable Touch Controls", WIDGET_CVAR_CHECKBOX)
+        .CVar("gSettings.TouchControls.Disabled")
+        .Callback([](WidgetInfo& info) {
+            SetMobileTouchControlsDisabled(CVarGetInteger("gSettings.TouchControls.Disabled", 0) != 0);
+        })
+        .Options(CheckboxOptions().Tooltip("Hides the on-screen touch controls and eye button."));
     AddWidget(path,"Move and Resize Touch Controls",WIDGET_BUTTON).PreFunc([](WidgetInfo& info) {
         info.isHidden = CVarGetInteger("gSettings.TouchControls.Style",0)==0;
         info.options->disabled = CVarGetInteger("gSettings.TouchControls.Disabled",0)!=0;
@@ -1400,12 +1406,6 @@ void BenMenu::AddSettings() {
                      .Tooltip("Choose ABXY (Nintendo), BAYX (Xbox), or GC Layout touch-button placement."));
     SetMobileTouchFaceButtonLayout(
         CVarGetInteger("gSettings.TouchControls.FaceButtonLayout", 0));
-    AddWidget(path, "Disable Touch Controls", WIDGET_CVAR_CHECKBOX)
-        .CVar("gSettings.TouchControls.Disabled")
-        .Callback([](WidgetInfo& info) {
-            SetMobileTouchControlsDisabled(CVarGetInteger("gSettings.TouchControls.Disabled", 0) != 0);
-        })
-        .Options(CheckboxOptions().Tooltip("Hides the on-screen touch controls and eye button."));
     path.column = SECTION_COLUMN_2;
     AddWidget(path,"Touch Button Assignments",WIDGET_SEPARATOR_TEXT).PreFunc(integratedOnly);
     AddWidget(path,"Assign Touch Buttons",WIDGET_CUSTOM).PreFunc(integratedOnly).CustomFunction(DrawTouchAssignments);

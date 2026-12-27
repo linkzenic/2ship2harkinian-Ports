@@ -13,12 +13,15 @@
 #include "libultraship/bridge/consolevariablebridge.h"
 #include <imgui.h>
 #include <jni.h>
+#include <android/log.h>
+#include <sys/system_properties.h>
 #include <array>
 #include <vector>
 #include <atomic>
 #include <mutex>
 #include <chrono>
 #include <tuple>
+#include <optional>
 #include <algorithm>
 extern "C" {
 #include "global.h"
@@ -29,17 +32,24 @@ extern u16 sBombersNotebookTextIds[];
 Gfx* BombersNotebook_DrawDashboard(BombersNotebook*, Gfx*);
 int BombersNotebook_NavigateDashboard(BombersNotebook*, int, int);
 #include "interface/parameter_static/parameter_static.h"
+#include "interface/icon_item_dungeon_static/icon_item_dungeon_static.h"
 #include "archives/icon_item_static/icon_item_static_yar.h"
+#include "archives/icon_item_24_static/icon_item_24_static_yar.h"
 void Interface_DrawClock(PlayState*);
 void DualScreen_TargetRects(s32* rects);
 extern TexturePtr sItemPageBgTextures[], sMaskPageBgTextures[], sQuestPageBgTextures[];
+extern TexturePtr sMapPageBgTextures[], sDungeonTitleTextures[];
 extern s16 sQuestVtxRectLeft[], sQuestVtxRectTop[];
 extern u16 sMasksGivenOnMoonBits[];
 int MapDisp_DashboardFloors(PlayState*, int*);
 int MapDisp_DashboardDraw(PlayState*, int);
+TexturePtr MapDisp_GetDungeonMapFloorTexture(s32 floorNumber);
 }
 #include "2s2h/GameInteractor/GameInteractor.h"
 #include "HudEditor.h"
+
+extern bool IsBombArrowButton(s32 slot, bool isDpad);
+extern void SetBombArrowButton(s32 slot, bool state, bool isDpad);
 
 namespace Fast {
 void SetAlphaCaptureTarget(int slot, int id);
@@ -53,6 +63,7 @@ std::atomic<bool> enabled{false}, surface{false};
 std::atomic<bool> focusRequested{false}, focused{false};
 std::atomic<int> page{0}, floorRequest{-1};
 std::atomic<int> dollYaw{0};
+std::atomic<unsigned> portraitGeneration{0};
 std::atomic<bool> controller{false}, drain{false}, ready{false};
 std::mutex lock;
 struct Assignment { int slot = -1, target = -1, scene = -1, item = -1; };
@@ -60,7 +71,8 @@ Assignment request;
 // The navigation view only needs the learned slots; native rendering reads the live ocarina table.
 constexpr int QuestFlags = 98, HeartPieces = 99, Songs = 100;
 std::atomic<int> songCursor{-1};
-std::array<jint, Songs+14> inventory{};
+constexpr int InDungeon=114, SmallKeys=115, Fairies=116;
+std::array<jint, Fairies+1> inventory{};
 BombersNotebook dashboardBook{};
 // The eight notebook rows normally have the opaque arena to themselves.
 static Gfx bookLists[2][8192];
@@ -129,8 +141,14 @@ extern "C" void DualScreen_Update(PlayState* play) {
     inventory[83] = safe;
     inventory[84] = CVarGetInteger("gSettings.DualScreen.ControllerShortcut", 0);
     inventory[85] = CVarGetInteger("gSettings.DualScreen.LiveMap", 1);
-    inventory[86] = MapDisp_DashboardFloors(play, &inventory[88]);
+    int currentFloor = MapDisp_DashboardFloors(play, &inventory[88]);
+    if (currentFloor != inventory[86] || floorRequest == currentFloor) floorRequest = -1;
+    inventory[86] = currentFloor;
     inventory[87] = floorRequest;
+    const int di=gSaveContext.dungeonSceneSharedIndex;
+    inventory[InDungeon]=Map_IsInDungeonOrBossScene(play) && di>=0 && di<=DUNGEON_SCENE_INDEX_STONE_TOWER_TEMPLE_INVERTED;
+    inventory[SmallKeys]=inventory[InDungeon] ? std::max<int>(0,DUNGEON_KEY_COUNT(di)) : 0;
+    inventory[Fairies]=inventory[InDungeon] ? gSaveContext.save.saveInfo.inventory.strayFairies[di] : 0;
     inventory[94] = focused && controller;
     inventory[0] = play->sceneId;
     inventory[1] = ControllerHud_DpadEquipsEnabled() ? 7 : 3;
@@ -168,9 +186,6 @@ extern "C" void DualScreen_Update(PlayState* play) {
         play->transitionMode != TRANS_MODE_OFF || play->msgCtx.msgLength != 0 ||
         GET_PLAYER(play)->actor.parent || Ship::Context::GetRawInstance()->GetWindow()->GetGui()->GetMenuOrMenubarVisible())
         return;
-    // These enhancements have their own equip transactions; use the native pause menu for them.
-    if (CVarGetInteger("gEnhancements.Equipment.BombArrows", 0) ||
-        CVarGetInteger("gEnhancements.Songs.SongItems", 0)) return;
     ItemId itemId = static_cast<ItemId>(r.item);
     if (r.item >= 114 || GET_PLAYER_FORM >= PLAYER_FORM_MAX || GameInteractor_Should(VB_ITEM_BE_RESTRICTED,
             !gPlayerFormItemRestrictions[GET_PLAYER_FORM][r.item], &itemId)) return;
@@ -203,15 +218,21 @@ extern "C" void DualScreen_Update(PlayState* play) {
         return id != ITEM_NONE && (id == worn || id == transformation);
     };
     if (protectedItem(item(r.target)) || protectedItem(r.item)) return;
+    // The dashboard selects inventory items, not the pause menu's alternate
+    // bomb-arrow mode. Move the displaced button's modifier along with its item.
+    auto buttonIndex = [](int b) { return b < 3 ? b+1 : b-3; };
+    const bool displacedBombArrow = IsBombArrowButton(buttonIndex(r.target), r.target >= 3);
     for (int b = 0; b < inventory[1]; ++b) {
         if (b != r.target && slot(b) == r.slot) {
             item(b) = item(r.target);
             slot(b) = slot(r.target);
+            SetBombArrowButton(buttonIndex(b), displacedBombArrow, b >= 3);
             refresh(b);
         }
     }
     item(r.target) = r.item;
     slot(r.target) = r.slot;
+    SetBombArrowButton(buttonIndex(r.target), false, r.target >= 3);
     refresh(r.target);
     inventory[54] = 1;
 }
@@ -230,6 +251,7 @@ extern "C" int DualScreen_BlockInput(int neutral) {
     return 1;
 }
 extern "C" void DualScreen_ResetSession() {
+    ++portraitGeneration;
     focused = false;
     focusRequested = false;
     if (controller.exchange(false)) drain = true;
@@ -250,7 +272,7 @@ extern "C" void DualScreen_ResetSession() {
     inventory[0] = -1;
     sequence = 0;
 }
-extern "C" void Player_DrawDashboardDoll(PlayState*, int);
+extern "C" int Player_DrawDashboardDoll(PlayState*, int);
 extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_rotate(JNIEnv*, jclass, jint delta) {
     dollYaw.fetch_add(delta);
 }
@@ -357,8 +379,11 @@ extern "C" void DualScreen_Draw(PlayState* play) {
     enabled = CVarGetInteger("gSettings.DualScreen.Enabled", 0) != 0;
     if (!enabled || !surface || IS_PAUSED(&play->pauseCtx) || Play_InCsMode(play)) return;
     static auto nextCapture = std::chrono::steady_clock::time_point{};
+    static int capturedYaw;
+    const int yaw = (s16)dollYaw.load();
     const auto now = std::chrono::steady_clock::now();
-    if (now < nextCapture && page == capturedPage && ready) { pending = false; return; }
+    if (now < nextCapture && page == capturedPage && ready && !(page == 0 && yaw != capturedYaw)) return;
+    capturedYaw = yaw;
     nextCapture = now + std::chrono::milliseconds(66);
     auto renderer = Interpreter();
     if (!renderer) return;
@@ -379,8 +404,8 @@ extern "C" void DualScreen_Draw(PlayState* play) {
     renderedPage = selected;
     capturedPage = selected;
     drawMap = selected == 0 && CVarGetInteger("gSettings.DualScreen.LiveMap", 1);
-    drawDoll = selected == 0 && GET_PLAYER(play) && inventory[83];
-    dungeonMap = drawMap && inventory[86] >= 0;
+    dungeonMap = selected == 0 && inventory[InDungeon];
+    drawDoll = selected == 0 && !dungeonMap && GET_PLAYER(play) && inventory[83];
     {
         OPEN_DISPS(play->state.gfxCtx);
         dashboardRange.first=OVERLAY_DISP++;
@@ -398,10 +423,27 @@ extern "C" void DualScreen_Draw(PlayState* play) {
         if (!MapDisp_DashboardDraw(play, floorRequest)) Map_DrawMinimap(play);
     }
     if (drawDoll) {
-        OPEN_DISPS(play->state.gfxCtx);
-        gsSPSetFB(OVERLAY_DISP++, dollFramebuffer);
-        CLOSE_DISPS(play->state.gfxCtx);
-        Player_DrawDashboardDoll(play, dollYaw.load());
+        Player* p = GET_PLAYER(play);
+        const auto key = std::make_tuple(portraitGeneration.load(), play->sceneId, p->skelAnime.skeleton,
+            p->transformation, GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD), GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SHIELD),
+            Ship::Context::GetRawInstance()->GetResourceManager()->IsAltAssetsEnabled(), yaw);
+        static std::optional<std::decay_t<decltype(key)>> cached;
+        if (!cached || *cached != key) {
+            OPEN_DISPS(play->state.gfxCtx);
+            gsSPSetFB(OVERLAY_DISP++, dollFramebuffer);
+            CLOSE_DISPS(play->state.gfxCtx);
+            if (Player_DrawDashboardDoll(play, yaw)) {
+                cached = key;
+                char trace[PROP_VALUE_MAX] = {};
+                if (__system_property_get("log.tag.2ShipPortrait", trace) && trace[0] == 'D') {
+                    __android_log_print(ANDROID_LOG_DEBUG, "2ShipPortrait", "Rendered form %d, yaw %d",
+                                        p->transformation, yaw);
+                }
+            } else {
+                cached.reset();
+                drawDoll = false;
+            }
+        }
     }
     OPEN_DISPS(play->state.gfxCtx);
     gsSPSetFB(OVERLAY_DISP++, framebuffer);
@@ -442,6 +484,51 @@ extern "C" void DualScreen_Draw(PlayState* play) {
         const int sword = GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD);
         const int shield = GET_CUR_EQUIP_VALUE(EQUIP_TYPE_SHIELD);
         const int quiver = GET_CUR_UPG_VALUE(UPG_QUIVER), bag = GET_CUR_UPG_VALUE(UPG_BOMB_BAG);
+        if (dungeonMap) {
+            const int temple=std::min<int>(3,gSaveContext.dungeonSceneSharedIndex);
+            OVERLAY_DISP=Gfx_DrawTexRectIA8(OVERLAY_DISP,sDungeonTitleTextures[temple],128,16,
+                                           184,108,106,13,128*1024/106,16*1024/13);
+            if (drawMap && inventory[86]>=0) {
+                const int current=inventory[86], selectedFloor=inventory[87];
+                const int boss=CHECK_DUNGEON_ITEM(DUNGEON_COMPASS,gSaveContext.dungeonSceneSharedIndex)
+                    ? MapDisp_GetBossRoomStorey() : -1;
+                int entries=0;
+                for(int i=0;i<5;++i) entries+=inventory[88+i]!=0;
+                int index=0;
+                // Match the touch cells in DualScreen.java; leave gutters for both markers.
+                for(int i=4;i>=0;--i) {
+                    int label=inventory[88+i];
+                    if(!label) continue;
+                    int cx=30+(entries<=3?94:74+40*(index/3)), y=106+17*(index%3);
+                    ++index;
+                    bool lit=i==selectedFloor || (selectedFloor<0 && i==current);
+                    gDPPipeSync(OVERLAY_DISP++);
+                    gDPSetPrimColor(OVERLAY_DISP++,0,0,lit?150:255,lit?150:255,lit?255:200,255);
+                    OVERLAY_DISP=Gfx_DrawTexRectIA8(OVERLAY_DISP,
+                        MapDisp_GetDungeonMapFloorTexture(label>0?label-1:label),24,16,
+                        cx-11,y,22,15,24*1024/22,16*1024/15);
+                    gDPPipeSync(OVERLAY_DISP++);
+                    gDPSetPrimColor(OVERLAY_DISP++,0,0,255,255,255,255);
+                    int sz=entries<=3?14:9, my=y+(15-sz)/2;
+                    auto marker=[&](const char* texture,int x) {
+                        gDPPipeSync(OVERLAY_DISP++);
+                        gDPLoadTextureBlock(OVERLAY_DISP++,texture,G_IM_FMT_RGBA,G_IM_SIZ_16b,16,16,
+                                            0,G_TX_CLAMP,G_TX_CLAMP,0,0,0,0);
+                        gSPWideTextureRectangle(OVERLAY_DISP++,x*4,my*4,(x+sz)*4,(my+sz)*4,
+                                                G_TX_RENDERTILE,0,0,16*1024/sz,16*1024/sz);
+                    };
+                    if(i==current) marker(gQuestIconLinkHumanFaceTex,cx-11-sz);
+                    if(i==boss) marker(gDungeonMapSkullTex,cx+11);
+                }
+            }
+            static const char* const fairyIcons[]={gStrayFairyWoodfallIconTex,gStrayFairySnowheadIconTex,
+                                                  gStrayFairyGreatBayIconTex,gStrayFairyStoneTowerIconTex};
+            gDPPipeSync(OVERLAY_DISP++);
+            gDPLoadTextureBlock(OVERLAY_DISP++,fairyIcons[temple],G_IM_FMT_RGBA,G_IM_SIZ_32b,32,24,
+                                0,G_TX_CLAMP,G_TX_CLAMP,0,0,0,0);
+            gSPWideTextureRectangle(OVERLAY_DISP++,94*4,184*4,118*4,202*4,G_TX_RENDERTILE,
+                                    0,0,32*1024/24,24*1024/18);
+        }
         for (int i = 0; selected != 4 && i < ((selected == 0 || selected == 3) ? 5 : 24); ++i) {
             int item = selected == 0 ? (i == 0 ? (sword > 0 && sword < EQUIP_VALUE_SWORD_DIETY ? ITEM_SWORD_KOKIRI + sword - 1 : ITEM_NONE)
                                                : (shield > 0 && shield < EQUIP_VALUE_SHIELD_MAX ? ITEM_SHIELD_HERO + shield - 1 : ITEM_NONE))
@@ -464,13 +551,24 @@ extern "C" void DualScreen_Draw(PlayState* play) {
                 x = 160+sQuestVtxRectLeft[slot]+(i<4?0:2);
                 y = 160-sQuestVtxRectTop[slot]+(i<4?0:2);
             }
-            if (item < 0 || item >= 131 || !gItemIcons[item]) continue;
+            const void* icon=nullptr;
+            int texSize=32;
+            if (dungeonMap) {
+                // Native pause-page artwork is 24x24, not the normal inventory atlas.
+                static const char* const icons[]={gQuestIconBossKeyTex,gQuestIconCompassTex,gQuestIconDungeonMapTex,gQuestIconSmallKeyTex};
+                if (i>=4 || (i<3 && !CHECK_DUNGEON_ITEM(i,gSaveContext.dungeonSceneSharedIndex))) continue;
+                icon=icons[i]; texSize=24; size=17;
+                x=i==3 ? 67 : 56+i*28; y=i==3 ? 160 : 204;
+            } else {
+                if (item < 0 || item >= 131 || !gItemIcons[item]) continue;
+                icon=gItemIcons[item];
+            }
             gDPPipeSync(OVERLAY_DISP++);
             x += 30;
-            gDPLoadTextureBlock(OVERLAY_DISP++, gItemIcons[item], G_IM_FMT_RGBA, G_IM_SIZ_32b, 32, 32,
+            gDPLoadTextureBlock(OVERLAY_DISP++, icon, G_IM_FMT_RGBA, G_IM_SIZ_32b, texSize, texSize,
                                 0, G_TX_CLAMP, G_TX_CLAMP, 0, 0, 0, 0);
             gSPWideTextureRectangle(OVERLAY_DISP++, x*4, y*4, (x+size)*4, (y+size)*4, G_TX_RENDERTILE,
-                                    0, 0, (32<<10)/size, (32<<10)/size);
+                                    0, 0, (texSize<<10)/size, (texSize<<10)/size);
         }
         CLOSE_DISPS(play->state.gfxCtx);
     }
@@ -492,8 +590,9 @@ static const uint16_t* DashboardPaper(int selected, int& key) {
     static std::array<uint16_t, width * height> sheet{};
     static int last = -1;
     key = selected + (Ship::Context::GetRawInstance()->GetResourceManager()->IsAltAssetsEnabled() ? 4 : 0);
+    if(dungeonMap) key+=8;
     if (key != last) {
-        auto* tiles = selected == 3 ? sQuestPageBgTextures :
+        auto* tiles = dungeonMap ? sMapPageBgTextures : selected == 3 ? sQuestPageBgTextures :
                       selected == 2 ? sMaskPageBgTextures : sItemPageBgTextures;
         auto manager = Ship::Context::GetRawInstance()->GetResourceManager();
         sheet.fill(0x0001);
@@ -528,7 +627,7 @@ static const uint16_t* DashboardPaper(int selected, int& key) {
                                      (channel(2,154,35)<<1) | 1;
             }
         }
-        if (selected == 0) {
+        if (selected == 0 && !dungeonMap) {
             // Reuse the Items rail at native width, extending only its middle so
             // both end caps stay intact. Sample the empty interior before clearing it.
             constexpr int railWidth = 20*Scale, railHeight = 86*Scale;
@@ -539,7 +638,7 @@ static const uint16_t* DashboardPaper(int selected, int& key) {
             for (int y=20*Scale; y<148*Scale; ++y) {
                 auto* row = sheet.data()+y*width;
                 std::fill(row+12*Scale,row+228*Scale,background);
-                if (selected == 0) {
+                if (!dungeonMap) {
                     constexpr int top = 28*Scale, heightPx = 116*Scale;
                     const int dy = y-top;
                     if (dy<0 || dy>=heightPx) continue;
