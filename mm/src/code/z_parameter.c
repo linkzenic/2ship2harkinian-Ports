@@ -9616,7 +9616,7 @@ void Interface_Draw(PlayState* play) {
             case SCENE_MITURIN:
             case SCENE_HAKUGIN:
             case SCENE_SEA:
-                if (DUNGEON_KEY_COUNT(gSaveContext.mapIndex) >= 0) {
+                if (!dashboardOnly && DUNGEON_KEY_COUNT(gSaveContext.mapIndex) >= 0) {
                     // Small Key Icon
                     gDPPipeSync(OVERLAY_DISP++);
                     gDPSetPrimColorOverride(OVERLAY_DISP++, 0, 0, 200, 230, 255, interfaceCtx->magicAlpha,
