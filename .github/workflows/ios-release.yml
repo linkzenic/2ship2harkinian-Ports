@@ -1,75 +1,80 @@
-name: Build unsigned iOS IPA
-
-on:
-  workflow_dispatch:
-  push:
-    branches: [platform-integration]
-
+name: Publish unified release
+run-name: Publish v5.0.1.ports.11 after mobile builds
+on: workflow_dispatch
 permissions:
-  contents: read
-
+  actions: read
+  contents: write
 concurrency:
-  group: ios-build-${{ github.ref }}
+  group: publish-ports-11
   cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: xcode-27
-    timeout-minutes: 120
+  publish:
+    if: github.repository == 'linkzenic/2ship2harkinian-Ports' && github.actor == 'linkzenic' && github.ref == 'refs/heads/release/android-publish-11'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
     env:
-      DEPLOYMENT_TARGET: '15.0'
-
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: linkzenic/2ship2harkinian-Ports
+      SHA: cc93e8b2427d562490e4c9f16c58a4ea90bb3e2b
+      TAG: v5.0.1.ports.11
+      DRAFT: '499363655'
     steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-          persist-credentials: false
-
-      - name: Show build tools
-        run: |
-          xcodebuild -version
-          cmake --version
-
-      - name: Check iOS touch layouts and mobile input
-        run: |
-          clang++ -std=c++20 -Wall -Wextra -Werror tests/ios_touch_hud/TouchLayoutCheck.cpp -o "$RUNNER_TEMP/ios-touch-check"
-          "$RUNNER_TEMP/ios-touch-check"
-          clang++ -std=c++20 -Wall -Wextra -Werror tests/mobile-input-rules.cpp -o "$RUNNER_TEMP/mobile-input-test"
-          "$RUNNER_TEMP/mobile-input-test"
-
-      - name: Install archive generator prerequisite
-        run: brew install sdl2 glew libzip nlohmann-json tinyxml2 spdlog
-
-      - name: Generate and build unsigned iOS app
-        run: |
-          cmake -S . -B build-asset-generator -GNinja \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_CROWD_CONTROL=OFF \
-            -DBUILD_ARCHIVE_GENERATOR_ONLY=ON \
-            -DINCLUDE_MPQ_SUPPORT=OFF \
-            -DFETCHCONTENT_QUIET=OFF \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix sdl2);$(brew --prefix glew);$(brew --prefix libzip);$(brew --prefix nlohmann-json);$(brew --prefix tinyxml2);$(brew --prefix spdlog)" \
-            -DGLEW_ROOT="$(brew --prefix glew)"
-          cmake --build build-asset-generator --target Generate2ShipOtr --parallel 2
-          test -s mm/2ship.o2r
-          TWO_SHIP_O2R_PATH="$GITHUB_WORKSPACE/mm/2ship.o2r" scripts/build-ios.sh --device
-
-      - name: Package unsigned iOS IPA
-        run: scripts/package-ios-unsigned.sh
-
-      - name: Verify public artifact
+      - name: Wait for the approved build runs
+        shell: bash
         run: |
           set -euo pipefail
-          test -f dist/2Ship-2-Harkinian-iOS-unsigned.ipa
-          entries="$(unzip -Z1 dist/2Ship-2-Harkinian-iOS-unsigned.ipa)"
-          grep -F '/2ship.o2r' <<< "$entries" >/dev/null
-          if grep -Eq '(_CodeSignature|embedded\.mobileprovision|/mm\.o2r$)' <<< "$entries"; then
-            echo "Unexpected signing or game data found in the artifact."
-            exit 1
-          fi
-          # The packaging script scans uncompressed files for local user paths.
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: 2Ship-2-Harkinian-iOS-unsigned
-          path: dist/2Ship-2-Harkinian-iOS-unsigned.ipa
-          if-no-files-found: error
+          ids=(52085798091 52085802712 52085806762 52085797124)
+          paths=(android-release ios-release tvos-release privacy-scan)
+          while :; do
+            ready=true
+            for i in "${!ids[@]}"; do
+              run=$(gh api "repos/$GH_REPO/actions/runs/${ids[i]}")
+              jq -e --arg sha "$SHA" --arg repo "$GH_REPO" --arg path ".github/workflows/${paths[i]}.yml" '
+                .head_sha==$sha and .head_branch=="release/android-modern-menus-11" and
+                .head_repository.full_name==$repo and .actor.login=="linkzenic" and .path==$path
+              ' <<<"$run" >/dev/null
+              if [[ $(jq -r .status <<<"$run") == completed ]]; then
+                jq -e '.conclusion=="success"' <<<"$run" >/dev/null || { echo "::error::Run ${ids[i]} did not pass"; exit 1; }
+              else
+                ready=false
+              fi
+            done
+            if "$ready"; then break; fi
+            sleep 45
+          done
+      - name: Verify the three build artifacts and publish the existing draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          draft() { gh api "repos/$GH_REPO/releases/$DRAFT"; }
+          guard() {
+            draft | jq -e --arg sha "$SHA" --arg tag "$TAG" '
+              .draft and .tag_name==$tag and .target_commitish==$sha and .author.login=="linkzenic" and
+              .title=="2 Ship 2 Harkinian v5.0.1.ports.11 — Modern Menus"
+            ' >/dev/null
+          }
+          guard
+          draft | jq -e '.assets|length==0' >/dev/null
+          ids=(52085798091 52085802712 52085806762)
+          names=(2Ship-Android-production 2Ship-2-Harkinian-iOS-unsigned 2Ship-2-Harkinian-tvOS-unsigned)
+          files=(app-release.apk 2Ship-2-Harkinian-iOS-unsigned.ipa 2Ship-2-Harkinian-tvOS-unsigned.ipa)
+          assets=("2Ship-Android-$TAG.apk" "2Ship-iOS-$TAG-unsigned.ipa" "2Ship-tvOS-$TAG-unsigned.ipa")
+          mkdir release
+          for i in 0 1 2; do
+            gh run download "${ids[i]}" --repo "$GH_REPO" -n "${names[i]}" -D "input$i"
+            file="input$i/${files[i]}"
+            test -s "$file"
+            unzip -tq "$file" > /dev/null
+            mv "$file" "release/${assets[i]}"
+          done
+          guard
+          gh release upload "$TAG" release/* --repo "$GH_REPO"
+          metadata=$(draft)
+          jq -e '.assets|length==3' <<<"$metadata" >/dev/null
+          for file in release/*; do
+            digest=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg name "$(basename "$file")" --arg hash "sha256:$digest" 'any(.assets[]; .name==$name and .state=="uploaded" and .digest==$hash)' <<<"$metadata" >/dev/null
+          done
+          guard
+          gh api -X PATCH "repos/$GH_REPO/releases/$DRAFT" -F draft=false -f make_latest=true --jq .html_url
