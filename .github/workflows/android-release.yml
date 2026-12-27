@@ -82,6 +82,15 @@ jobs:
           make
           sudo make install
 
+      - name: Prepare verified image decoder for host tools and Android
+        run: |
+          header="$RUNNER_TEMP/stb_image.h"
+          curl --fail --location --retry 4 --output "$header" \
+            https://raw.githubusercontent.com/nothings/stb/0bc88af4de5fb022db643c2d8e549a0927749354/stb_image.h
+          echo "c54b15a689e6a1f32c75e2ec23afa442e3e0e37e894b73c1974d08679b20dd5c  $header" | sha256sum --check
+          git -C libultraship apply --unidiff-zero "$GITHUB_WORKSPACE/CMake/patches/android-ci-stb.patch"
+          echo "TWO_SHIP_STB_HEADER=$header" >> "$GITHUB_ENV"
+
       - name: Generate bundled support archive
         run: |
           export PATH="/usr/lib/ccache:/usr/local/opt/ccache/libexec:$PATH"
