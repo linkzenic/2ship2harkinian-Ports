@@ -347,6 +347,7 @@ final class IntegratedTouchView extends View {
             state=next;
             if (sceneChanged) { cancelInputs(); layoutControls(); }
         }
+        if (!editing && (state & (1<<18)) != 0) { postInvalidateOnAnimation(); return; }
         if (editing) { paint.setColor(0xee080b12); canvas.drawRect(0,0,getWidth(),getHeight(),paint); }
         drawModernDpad(canvas);
         for (Control c : controls) {
@@ -520,6 +521,7 @@ final class IntegratedTouchView extends View {
     @Override public boolean onTouchEvent(MotionEvent e) {
         if(!enabled||suspended)return false;
         if(editing)return editorTouch(e);
+        if ((state & (1<<18)) != 0) return false;
         int action=e.getActionMasked(),index=e.getActionIndex(),id=e.getPointerId(index);
         if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_POINTER_DOWN) {
             float x=e.getX(index),y=e.getY(index);Control chosen=null;

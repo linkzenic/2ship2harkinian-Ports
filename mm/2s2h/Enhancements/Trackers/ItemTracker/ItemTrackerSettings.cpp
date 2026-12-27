@@ -5,6 +5,7 @@
 #include "ship/config/Config.h"
 #include "2s2h/ShipInit.hpp"
 #include "2s2h/BenPort.h"
+#include "2s2h/BenGui/MobileRandoFields.h"
 
 namespace BenGui {
 extern std::shared_ptr<ItemTrackerWindow> mItemTrackerWindow;
@@ -675,6 +676,137 @@ void DrawTrackerActiveGroups() {
         }
     }
     ImGui::EndChild();
+}
+
+std::vector<MobileSettingField> MobileItemTrackerFields(const std::string& group) {
+    MobileRandoPage p;
+    p.section = "Item tracker";
+    if (group.empty()) {
+        p.toggle("Enable Item Tracker", "gWindows.ItemTracker").write = [](int v) {
+            BenGui::mItemTrackerWindow->ToggleVisibility();
+            MobileRandoPage::persist("gWindows.ItemTracker");
+        };
+        p.toggle("Split Window Groups", "gSettings.ItemTracker.WindowGroup");
+        p.toggle("Show Item Counts", "gSettings.ItemTracker.ItemCounts", 1);
+        static const std::map<int, std::string> types = { { 0, windowTypes[0] }, { 1, windowTypes[1] } };
+        p.choice("Window Type", "gSettings.ItemTracker.WindowType", types);
+        p.choice("Visibility", CVAR_NAME_VISIBILITY_MODE, sItemTrackerVisibilityModes);
+        if (CVAR_VISIBILITY_MODE >= ITEM_TRACKER_VISIBILITY_MODE_BUTTON_TOGGLE)
+            p.go("Button combination", "buttons");
+        if (!CVarGetInteger("gSettings.ItemTracker.WindowGroup", 0))
+            p.decimal("Scale", "gSettings.ItemTracker.Scale", .2, 3, 1);
+        p.decimal("Opacity", "gSettings.ItemTracker.Opacity", 0, 1, .5);
+        p.section = "Groups";
+        for (size_t i = 0; i < itemTrackerGroups.size(); ++i)
+            p.go(itemTrackerGroups[i].name, "group:" + std::to_string(i)).value =
+                std::to_string(itemTrackerGroups[i].items.size()) + " items";
+        p.go("Add available group", "available");
+        p.field("Create group", "Enter a name for an empty group.").setText = [](const std::string& name) {
+            if (name.empty())
+                return;
+            itemTrackerGroups.push_back({ name, 6, 1, {} });
+            SaveItemTrackerLayout();
+        };
+        p.action(
+            "Restore default groups", "Restore defaults",
+            [] {
+                ApplyDefaultItemPreset();
+                SaveItemTrackerLayout();
+            },
+            true);
+    } else if (group == "buttons") {
+        p.section = "Visibility button combination";
+        p.buttons(CVAR_NAME_VISIBILITY_BTN, BTN_CUSTOM_MODIFIER1);
+    } else if (group == "available") {
+        for (size_t i = 0; i < itemTrackerGroupsAvailable.size(); ++i)
+            p.action(itemTrackerGroupsAvailable[i].name, "Add group", [i] {
+                itemTrackerGroups.push_back(itemTrackerGroupsAvailable.at(i));
+                SaveItemTrackerLayout();
+            });
+    } else if (group.starts_with("group:")) {
+        size_t index = std::stoul(group.substr(6));
+        if (index >= itemTrackerGroups.size())
+            return p.rows;
+        auto& g = itemTrackerGroups[index];
+        p.section = g.name;
+        auto& name = p.field("Group name");
+        name.value = g.name;
+        name.setText = [index](const std::string& s) {
+            if (s.empty())
+                return;
+            itemTrackerGroups.at(index).name = s;
+            SaveItemTrackerLayout();
+        };
+        auto& col = p.field("Columns");
+        col.minimum = 1;
+        col.maximum = 12;
+        col.number = g.columns;
+        col.value = std::to_string(g.columns);
+        col.setNumber = [index](double v) {
+            itemTrackerGroups.at(index).columns = v;
+            SaveItemTrackerLayout();
+        };
+        if (CVarGetInteger("gSettings.ItemTracker.WindowGroup", 0)) {
+            auto& f = p.field("Group scale");
+            f.minimum = .2;
+            f.maximum = 3;
+            f.step = .1;
+            f.number = g.scale;
+            f.value = std::to_string(g.scale).substr(0, 3);
+            f.setNumber = [index](double v) {
+                itemTrackerGroups.at(index).scale = v;
+                SaveItemTrackerLayout();
+            };
+        }
+        auto& order = p.field("Group position");
+        order.selected = index;
+        for (size_t i = 0; i < itemTrackerGroups.size(); ++i)
+            order.choices.push_back(std::to_string(i + 1));
+        order.write = [index](int dest) {
+            auto v = std::move(itemTrackerGroups.at(index));
+            itemTrackerGroups.erase(itemTrackerGroups.begin() + index);
+            itemTrackerGroups.insert(itemTrackerGroups.begin() + dest, std::move(v));
+            SaveItemTrackerLayout();
+        };
+        p.action(
+            "Remove group", "Remove group",
+            [index] {
+                itemTrackerGroups.erase(itemTrackerGroups.begin() + index);
+                SaveItemTrackerLayout();
+            },
+            true);
+        p.section = "Tracked items";
+        for (size_t i = 0; i < g.items.size(); ++i) {
+            auto [type, id] = g.items[i];
+            auto& f = p.field(GetItemTrackerItemName(type, id));
+            f.choices = { "Remove item" };
+            if (i)
+                f.choices.push_back("Move earlier");
+            if (i + 1 < g.items.size())
+                f.choices.push_back("Move later");
+            f.write = [i, index, labels = f.choices](int n) {
+                auto& a = itemTrackerGroups.at(index).items;
+                if (n == 0)
+                    a.erase(a.begin() + i);
+                else
+                    std::swap(a[i], a[labels[n] == "Move earlier" ? i - 1 : i + 1]);
+                SaveItemTrackerLayout();
+            };
+        }
+        auto& f = p.field("Add item");
+        std::vector<std::pair<TrackerItemType, u32>> ids;
+        for (auto& source : itemTrackerGroupsAvailable)
+            for (auto item : source.items)
+                if (std::find(ids.begin(), ids.end(), item) == ids.end()) {
+                    ids.push_back(item);
+                    f.choices.push_back(GetItemTrackerItemName(item.first, item.second));
+                }
+        f.write = [index, ids](int n) {
+            itemTrackerGroups.at(index).items.push_back(ids.at(n));
+            SaveItemTrackerLayout();
+        };
+    }
+    return std::move(p.rows);
 }
 
 void ItemTrackerSettingsWindow::DrawElement() {

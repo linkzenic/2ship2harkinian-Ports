@@ -1508,15 +1508,15 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             buttonSelectedColor = colors[++i];
         } else {
             backgroundColor = Color.TRANSPARENT;
-            textColor = Color.TRANSPARENT;
+            textColor = Color.WHITE;
             buttonBorderColor = Color.TRANSPARENT;
-            buttonBackgroundColor = Color.TRANSPARENT;
+            buttonBackgroundColor = 0xff512e70;
             buttonSelectedColor = Color.TRANSPARENT;
         }
 
         // create dialog with title and a listener to wake up calling thread
 
-        final AlertDialog dialog = new AlertDialog.Builder(this).create();
+        final AlertDialog dialog = new AlertDialog.Builder(this, com.twoshipfork.mm.R.style.ShipNoticeDialog).create();
         dialog.setTitle(args.getString("title"));
         dialog.setCancelable(false);
         dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {

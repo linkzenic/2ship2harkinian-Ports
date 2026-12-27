@@ -6,6 +6,7 @@
 #include "2s2h/Rando/StaticData/StaticData.h"
 #include "2s2h/BenPort.h"
 #include <cstring>
+#include "2s2h/BenGui/MobileRandoFields.h"
 
 // Image Icons
 #include "assets/2s2h_assets.h"
@@ -774,3 +775,64 @@ void OnFileLoad() {
 } // namespace CheckTracker
 
 } // namespace Rando
+
+std::vector<MobileSettingField> MobileCheckTrackerFields() {
+    MobileRandoPage p;
+    p.section = "Check tracker";
+    p.toggle("Enable Check Tracker", CVAR_NAME_SHOW_CHECK_TRACKER).write = [](int v) {
+        BenGui::mRandoCheckTrackerWindow->ToggleVisibility();
+        MobileRandoPage::persist(CVAR_NAME_SHOW_CHECK_TRACKER);
+    };
+    auto mode = [&](const char* name, const char* key, int def, const char* colorKey, Color_RGBA8 fallback) {
+        p.choice(name, key, sCheckModes, def);
+        if (CVarGetInteger(key, def) != CHECK_MODE_COLORED)
+            return;
+        for (int i = 0; i < 4; ++i) {
+            const char* channel[] = { "red", "green", "blue", "alpha" };
+            auto color = CVarGetColor(colorKey, fallback);
+            const int values[] = { color.r, color.g, color.b, color.a };
+            auto& f = p.field(std::string(name) + " " + channel[i]);
+            f.minimum = 0;
+            f.maximum = 255;
+            f.number = values[i];
+            f.value = std::to_string(values[i]);
+            f.setNumber = [colorKey, fallback, i](double v) {
+                auto c = CVarGetColor(colorKey, fallback);
+                switch (i) {
+                    case 0:
+                        c.r = v;
+                        break;
+                    case 1:
+                        c.g = v;
+                        break;
+                    case 2:
+                        c.b = v;
+                        break;
+                    default:
+                        c.a = v;
+                }
+                CVarSetColor(colorKey, c);
+                MobileRandoPage::persist(colorKey);
+            };
+        }
+    };
+    mode("Out of Logic Checks", CVAR_NAME_OUT_OF_LOGIC_MODE, 1, CVAR_NAME_OUT_OF_LOGIC_COLOR ".Value",
+         { 255, 255, 255, 100 });
+    mode("Collected Checks", CVAR_NAME_COLLECTED_MODE, 2, CVAR_NAME_COLLECTED_COLOR ".Value", { 100, 255, 100, 255 });
+    mode("Skipped Checks", CVAR_NAME_SKIPPED_MODE, 2, CVAR_NAME_SKIPPED_COLOR ".Value", { 255, 100, 255, 255 });
+    p.toggle("Only Show Current Scene", CVAR_NAME_SHOW_CURRENT_SCENE);
+    p.toggle("Auto Scroll To Current Scene", CVAR_NAME_SCROLL_TO_SCENE, 1);
+    p.action("Expand or collapse all scenes", "Toggle scenes",
+             [] { sExpandedHeadersToggle = !sExpandedHeadersToggle; });
+    p.section = "Window";
+    p.choice("Visibility", CVAR_NAME_VISIBILITY_MODE, sCheckVisibilityModes);
+    p.toggle("Show Search", CVAR_NAME_SHOW_SEARCH, 1);
+    p.toggle("Show Check Type Filters", CVAR_NAME_SHOW_CHECK_TYPE_FILTER);
+    p.decimal("Opacity", CVAR_NAME_TRACKER_OPACITY, 0, 1, .5, [](float v) { trackerBG.w = v; });
+    p.decimal("Scale", CVAR_NAME_TRACKER_SCALE, .7, 2.5, 1, [](float v) { trackerScale = v; });
+    if (CVAR_VISIBILITY_MODE >= CHECK_TRACKER_VISIBILITY_MODE_BUTTON_TOGGLE) {
+        p.section = "Visibility button combination";
+        p.buttons(CVAR_NAME_VISIBILITY_BTN, BTN_CUSTOM_MODIFIER1);
+    }
+    return std::move(p.rows);
+}

@@ -5,6 +5,7 @@
 #ifdef __cplusplus
 #include <ship/window/gui/GuiWindow.h>
 #include <unordered_map>
+#include "2s2h/BenGui/MobileSettingsFields.h"
 
 extern "C" {
 #endif
@@ -32,6 +33,7 @@ class MessageViewerWindow : public Ship::GuiWindow {
 
     void InitElement() override;
     void DrawElement() override;
+    std::vector<MobileSettingField> MobileFields();
     void UpdateElement() override;
 
     ~MessageViewerWindow() override;

@@ -8,7 +8,6 @@ import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
-import android.widget.TextView;
 import androidx.core.content.FileProvider;
 
 import java.io.File;
@@ -27,6 +26,20 @@ final class AppUpdate {
     private boolean awaitingPermission;
     private Runnable pending;
     private UpdateStrip strip;
+    private final LaunchNotice launchNotice = new LaunchNotice();
+    void updateLaunchNotice(boolean menu, boolean end) {
+        launchNotice.update(menu, end);
+        refreshLaunchNotice();
+    }
+    private void refreshLaunchNotice() {
+        if (strip == null) return;
+        switch (launchNotice.state()) {
+            case HIDE: strip.setVisibility(android.view.View.GONE); break;
+            case SHOW: strip.setVisibility(android.view.View.VISIBLE); break;
+            case DISMISS: strip.dismiss(); break;
+            case USER_TRANSFER: break;
+        }
+    }
     private File verified;
 
 
@@ -36,7 +49,9 @@ final class AppUpdate {
 
     void check() {
         if (!"com.twoshipfork.mm".equals(activity.getPackageName()) || BuildConfig.DEBUG) return;
-        if (!checked.compareAndSet(false, true)) return;
+        if (closed || launchNotice.ended() || !checked.compareAndSet(false, true)) return;
+        strip = new UpdateStrip(activity, "Checking for updates…", null, null, null, null);
+        refreshLaunchNotice();
         new Thread(() -> {
             try {
                 File directory = new File(activity.getCacheDir(), "app-update");
@@ -45,9 +60,20 @@ final class AppUpdate {
                     for (File file : old) if (file.getName().endsWith(".apk")) file.delete();
                 }
                 AndroidRelease release = AndroidRelease.select(transfer.releases(), BuildConfig.VERSION_NAME);
-                if (release != null) post(() -> offer(release, directory));
+                post(() -> {
+                    if (launchNotice.ended()) return;
+                    strip.dismiss();
+                    if (release != null) { offer(release, directory); refreshLaunchNotice(); }
+                });
             } catch (IOException | RuntimeException ignored) {
-                // Offline launches and unavailable catalogs are normal.
+                post(() -> {
+                    if (launchNotice.ended()) return;
+                    strip.dismiss();
+                    strip = new UpdateStrip(activity, "Couldn’t check for updates", null, null, null, null);
+                    refreshLaunchNotice();
+                    UpdateStrip error = strip;
+                    error.postDelayed(error::dismiss, LaunchNotice.CHECK_ERROR_MS);
+                });
             }
         }, "2ShipUpdateCheck").start();
     }
@@ -99,19 +125,20 @@ final class AppUpdate {
     }
 
     private void download(AndroidRelease release, long size, File directory) {
+        launchNotice.startTransfer();
         AtomicBoolean cancelled = new AtomicBoolean();
         Runnable cancel = () -> {
             cancelled.set(true);
             transfer.cancel();
         };
         strip = new UpdateStrip(activity, "Downloading " + release.tag, null, null, "Cancel", cancel);
-        TextView bar = (TextView)strip.getChildAt(0);
+        UpdateStrip bar = strip;
         new Thread(() -> {
             File apk = null;
             try {
                 if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException();
                 apk = File.createTempFile("2ship-", ".apk", directory);
-                transfer.download(release.url, apk, size, release.sha256, percent -> bar.post(() -> bar.setText("Downloading " + release.tag + " · " + percent + "%")));
+                transfer.download(release.url, apk, size, release.sha256, percent -> bar.post(() -> bar.setStatus("Downloading " + release.tag + " · " + percent + "%")));
                 verifyPackage(apk, release.tag);
                 File ready = apk;
                 post(() -> {

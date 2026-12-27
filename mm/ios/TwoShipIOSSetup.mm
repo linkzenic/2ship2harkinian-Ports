@@ -1,3 +1,4 @@
+#import "TwoShipNotice.h"
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -79,16 +80,9 @@ void TwoShipIOS_ShowArchiveSetup(const char* error) {
             setupAction.store(Action::Unavailable);
             return;
         }
-        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Game Setup"
-                                                                       message:message
-                                                                preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Exit" style:UIAlertActionStyleCancel
-            handler:^(UIAlertAction*) { setupAction.store(Action::Exit); }]];
-        UIAlertAction* importAction = [UIAlertAction actionWithTitle:@"Import mm.o2r" style:UIAlertActionStyleDefault
-            handler:^(UIAlertAction*) { setupAction.store(Action::OpenPicker); }];
-        [alert addAction:importAction];
-        alert.preferredAction = importAction;
-        [presenter presentViewController:alert animated:YES completion:nil];
+        TwoShipPresentNotice(presenter, @"Game Setup", message, @"Import mm.o2r", ^{
+            setupAction.store(Action::OpenPicker);
+        }, @"Exit", ^{ setupAction.store(Action::Exit); });
     });
 }
 

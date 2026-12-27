@@ -19,6 +19,9 @@ class Menu : public GuiWindow {
 
     void InitElement() override;
     void DrawElement() override;
+#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+    void DrawMobileSettings();
+#endif
 #ifdef __TVOS__
     void DrawTVSettings(bool opening);
 #endif

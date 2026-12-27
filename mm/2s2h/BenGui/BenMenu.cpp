@@ -1,5 +1,6 @@
 #include "BenMenu.h"
 #include "DualScreen.h"
+#include "MobileSettingsFields.h"
 #include "BenGui.hpp"
 #include "UIWidgets.hpp"
 #include "BenPort.h"
@@ -225,7 +226,8 @@ extern "C" void TwoShipRefreshTouch(GameState* state) {
         CVarGetInteger("gEnhancements.Camera.FreeLook.Enable",0) && TouchFreeLook::CameraEligible());
     if (!CVarGetInteger("gSettings.TouchControls.Style",0)) { touchScene.store(0); return; }
     bool playing=gPlayState && GET_PLAYER(gPlayState) && (GET_PLAYER(gPlayState)->stateFlags2 & PLAYER_STATE2_USING_OCARINA);
-    touchScene.store((menu ? 1 : 0) | 32 |
+    const bool modernMenu=menu && context->GetWindow()->GetGui()->GetMenu() && context->GetWindow()->GetGui()->GetMenu()->IsVisible() && CVarGetInteger("gSettings.Menu.MobileStyle",0)==0;
+    touchScene.store((modernMenu ? 1<<18 : 0) | (menu ? 1 : 0) | 32 |
         (CVarGetInteger("gEnhancements.Camera.FreeLook.Enable",0) ? 16 : 0) |
         (gPlayState && gPlayState->pauseCtx.state != 0 ? 64 : 0) | (playing ? 128 : 0) |
         (gPlayState && gPlayState->interfaceCtx.tatlCalling ? (1<<16) : 0) | touchContent.exchange(0));
@@ -386,24 +388,51 @@ static void DrawTouchOptions(WidgetInfo&) {
         TouchChoice(style,21,"Tatl location","Fairy button\0Extra button\0C-up\0",tatl.c_str());
     }
 }
-static void DrawTouchAssignments(WidgetInfo&) {
-    int style = CVarGetInteger("gSettings.TouchControls.Style",0);
-    if (!SyncTouchMenu(style)) return;
+template<class F> static void ForTouchBindings(int style,F choice) {
     static const char* labels[3][15] = {
         {"A","B","C-left","C-down","C-right","C-up","Z","L","R","D-pad up","D-pad down","D-pad left","D-pad right","Start","Fairy (Tatl)"},
         {"A","B","Y","Z","X","C-up","L","Extra","R","D-pad up","D-pad down","D-pad left","D-pad right","Start","Fairy (Tatl)"},
         {"A","B","X","Y","ZR","Fairy (Tatl)","ZL","L","R","D-pad up","D-pad down","D-pad left","D-pad right","Start",nullptr}
     };
     static const char actions[] = "Disabled\0Action A\0Sword B\0Target\0Shield\0Tatl / C-up\0C-left item\0C-down item\0C-right item\0L\0First person\0Pause\0D-up\0D-down\0D-left\0D-right\0Map\0Manual Jump\0Modifier 1\0Modifier 2\0";
+    for (int i=0;i<15;++i)if(labels[style-1][i])choice(i,labels[style-1][i],actions);
+}
+static void DrawTouchAssignments(WidgetInfo&) {
+    int style = CVarGetInteger("gSettings.TouchControls.Style",0);
+    if (!SyncTouchMenu(style)) return;
     ImGui::TextWrapped("Assignments and button positions affect only this layout. Choosing an assigned action swaps the two buttons. Physical controller bindings are unchanged. Map always toggles the minimap.");
     if (!CVarGetInteger("gEnhancements.Player.ManualJump",0))
         ImGui::TextWrapped("The Manual Jump action requires Manual Jump in Enhancements > Gameplay.");
-    for (int i=0; i<15; ++i)
-        if (labels[style-1][i]) TouchChoice(style,i,labels[style-1][i],actions);
+    ForTouchBindings(style,[&](int i,const char* label,const char* choices){TouchChoice(style,i,label,choices);});
     const char* layout = style == 1 ? "N64" : style == 2 ? "GameCube" : "Modern";
     std::string reset = std::string("Reset ") + layout + " Assignments";
     if (ImGui::Button(reset.c_str()))
         BenGui::RegisterPopup(reset,"Restore this layout's default touch assignments? Button positions, other layouts and physical bindings will not change.","Reset","Cancel",[style](){ SyncTouchMenu(style,-1); });
+}
+std::vector<MobileSettingField> MobileTouchFields(bool assignments){
+    std::vector<MobileSettingField> out;
+    int style=CVarGetInteger("gSettings.TouchControls.Style",0);
+    if(!SyncTouchMenu(style))return out;
+    auto field=[&](int index,const char* name,const char* choices,const char* help=""){
+        MobileSettingField f{name,help,assignments?"Touch Button Assignments":"Touch Appearance"};
+        f.selected=touchMenuValues[index];f.toggle=!choices;
+        if(choices)for(auto s=choices;*s;s+=strlen(s)+1)f.choices.emplace_back(s);
+        if(index==21){f.value=GameCubeTatlPreview();auto it=std::find(f.choices.begin(),f.choices.end(),f.value);f.selected=it==f.choices.end()?-1:int(it-f.choices.begin());}
+        f.write=[style,index](int value){if(CVarGetInteger("gSettings.TouchControls.Style",0)==style)SyncTouchMenu(style,index,value);};
+        out.push_back(std::move(f));
+    };
+    if(assignments){
+        ForTouchBindings(style,[&](int i,const char* name,const char* choices){field(i,name,choices,"Choosing an assigned action swaps the two touch buttons. Physical controller bindings do not change.");});
+        MobileSettingField reset{"Reset Touch Assignments","Restore defaults for this layout only. Button positions and physical bindings will not change.","Touch Button Assignments"};
+        reset.confirm=true;reset.run=[style]{SyncTouchMenu(style,-1);};out.push_back(std::move(reset));
+    }else{
+        field(18,"Floating Right Stick",nullptr);
+        field(19,"Hide Stick Backgrounds",nullptr,"Hide the ring on fixed and floating sticks. The knob stays visible during use.");
+        field(16,"Button Size","75%\0" "100%\0" "125%\0" "150%\0");
+        field(17,"Button Opacity","15%\0" "35%\0" "55%\0" "75%\0" "100%\0");
+        if(style==2){field(20,"GameCube C-stick","C-buttons\0Camera\0Follow Free Look setting\0","Camera movement requires Free Look.");field(21,"Tatl Location","Fairy button\0Extra button\0C-up\0");}
+    }
+    return out;
 }
 #if defined(__ANDROID__)
 static void SetMobileTouchControlsDisabled(bool disabled) {
@@ -891,6 +920,10 @@ void BenMenu::AddSettings() {
     });
 #endif
     WidgetPath path = { "Settings", "General", SECTION_COLUMN_1 };
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+    AddWidget(path, "Check for Updates", WIDGET_CVAR_CHECKBOX).CVar("gSettings.CheckForUpdates")
+        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Check for a newer release at launch."));
+#endif
 #ifdef __TVOS__
     static const std::unordered_map<int32_t, const char*> tvMenuLayouts = {
         { 0, "tvOS" }, { 1, "Classic" }
@@ -899,6 +932,21 @@ void BenMenu::AddSettings() {
         .CVar("gSettings.Menu.TVLayout")
         .Options(ComboboxOptions().ComboMap(&tvMenuLayouts).DefaultIndex(0)
                      .Tooltip("Choose the Apple TV menu or the original Ship of Harkinian menu. Switching menus keeps your settings and controller bindings."));
+#endif
+#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+    // The existing preference stores Classic as 1. Invert only at the UI boundary.
+    static bool useMobileTouchMenu;
+    AddWidget(path, "Mobile Touch Menu", WIDGET_CHECKBOX)
+        .ValuePointer(&useMobileTouchMenu)
+        .PreFunc([](WidgetInfo&) { useMobileTouchMenu = CVarGetInteger("gSettings.Menu.MobileStyle", 0) == 0; })
+        .Callback([](WidgetInfo&) {
+            CVarSetInteger("gSettings.Menu.MobileStyle", useMobileTouchMenu ? 0 : 1);
+            Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
+        })
+        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
+            "Use touch or a controller to navigate settings. Turn this off to return to Classic."));
+    AddWidget(path,"Follow Classic Colors",WIDGET_CVAR_CHECKBOX).CVar("gSettings.Menu.MobileFollowColors")
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip("Use your Classic theme and background opacity in the Modern menu."));
 #endif
     AddWidget(path, "Menu Theme", WIDGET_CVAR_COMBOBOX)
         .CVar("gSettings.Menu.Theme")

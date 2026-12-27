@@ -1,5 +1,6 @@
 #include "DLViewer.h"
 #include "2s2h/BenGui/UIWidgets.hpp"
+#include "2s2h/BenGui/MobileRandoFields.h"
 #include "2s2h/BenGui/BenGui.hpp"
 #include <fast/resource/type/DisplayList.h>
 #include <fast/resource/ResourceType.h>
@@ -765,6 +766,187 @@ void DrawTopToolbar() {
     DrawViewOptions();
     ImGui::SameLine();
     DrawInstructionFilters();
+}
+
+std::vector<MobileSettingField> MobileDLFields(const std::string& group) {
+    MobileRandoPage p;
+    p.section = "Display lists";
+    if (CVarGetInteger("gDeveloperTools.DisableChanges", 0)) {
+        p.field("Display list editing disabled");
+        return p.rows;
+    }
+    static int resultPage = 0, commandPage = 0;
+    auto pagination = [&](int& page, size_t count) {
+        int pages = std::max(1, int((count + 23) / 24));
+        page = std::clamp(page, 0, pages - 1);
+        if (pages > 1) {
+            auto& f = p.field("Page");
+            for (int i = 0; i < pages; i++)
+                f.choices.push_back(std::to_string(i + 1));
+            f.selected = page;
+            f.write = [ptr = &page](int i) { *ptr = i; };
+        }
+    };
+    if (group.empty()) {
+        p.go("Choose display list", "resources").value = activeDisplayList;
+        p.go("Inspect commands", "commands").disabled = activeDisplayList.empty();
+        p.go("Display and filters", "filters");
+        return p.rows;
+    }
+    if (group == "resources") {
+        auto& search = p.field("Filter resources");
+        search.value = searchString;
+        search.setText = [](const std::string& v) {
+            snprintf(searchString, sizeof(searchString), "%s", v.c_str());
+            PerformDisplayListSearch();
+            resultPage = 0;
+        };
+        if (!displayListResultsPopulated)
+            PerformDisplayListSearch();
+        pagination(resultPage, displayListSearchResults.size());
+        auto& f = p.field("Matching resources");
+        for (size_t i = resultPage * 24; i < std::min(displayListSearchResults.size(), size_t((resultPage + 1) * 24));
+             ++i) {
+            if (activeDisplayList == displayListSearchResults[i])
+                f.selected = f.choices.size();
+            f.choices.push_back(displayListSearchResults[i]);
+        }
+        f.write = [names = f.choices](int i) {
+            activeDisplayList = names.at(i);
+            commandPage = 0;
+        };
+        return p.rows;
+    }
+    if (group == "filters") {
+        p.toggle("Command index", "gDeveloperTools.DLViewer.ShowCommandIndex", 1);
+        p.toggle("Raw hex", "gDeveloperTools.DLViewer.ShowCommandHex");
+        p.toggle("Metadata", "gDeveloperTools.DLViewer.ShowMetadata", 1);
+        p.toggle("Color preview", "gDeveloperTools.DLViewer.ColorPreview", 1);
+        p.section = "Command filters";
+        for (auto name : { "Color", "Texture", "Geometry", "DisplayList", "Sync", "Other", "Unknown" }) {
+            std::string key = std::string("gDeveloperTools.DLViewer.Filter.") + name;
+            auto& f = p.field(name);
+            f.toggle = true;
+            f.selected = CVarGetInteger(key.c_str(), key.ends_with("Unknown") ? 0 : 1);
+            f.write = [key](int v) {
+                CVarSetInteger(key.c_str(), v);
+                MobileRandoPage::persist(key.c_str());
+            };
+        }
+        return p.rows;
+    }
+    // Hold the resource for the lifetime of this frame's callbacks. Never patch a non-DL resource.
+    auto res = std::dynamic_pointer_cast<Fast::DisplayList>(
+        Ship::Context::GetRawInstance()->GetResourceManager()->LoadResource(activeDisplayList));
+    if (!res) {
+        p.field("Not a display list", "Choose a different resource.");
+        return p.rows;
+    }
+    const auto& path = activeDisplayList;
+    if (group == "commands") {
+        p.action(
+             "Restore all commands", "Remove all patches", [path] { ResourceMgr_ResetAllPatchesForDL(path.c_str()); },
+             true)
+            .disabled = !ResourceMgr_GetPatchCountForDL(path.c_str());
+        std::vector<size_t> visible;
+        for (size_t i = 0; i < res->Instructions.size(); ++i) {
+            auto& g = res->Instructions[i];
+            int op = (g.words.w0 >> 24) & 255;
+            if (ShouldShowCommand(op) &&
+                (cmdMap.contains(op) || CVarGetInteger("gDeveloperTools.DLViewer.Filter.Unknown", 0)))
+                visible.push_back(i);
+            if (op == G_SETTIMG_OTR_HASH || op == G_DL_OTR_HASH || op == G_VTX_OTR_HASH || op == G_BRANCH_Z_OTR ||
+                op == G_MARKER || op == G_MTX_OTR)
+                ++i;
+        }
+        pagination(commandPage, visible.size());
+        for (size_t j = commandPage * 24; j < std::min(visible.size(), size_t((commandPage + 1) * 24)); ++j) {
+            auto i = visible[j];
+            int op = (res->Instructions[i].words.w0 >> 24) & 255;
+            auto name = cmdMap.contains(op) ? cmdMap.at(op) : fmt::format("Opcode {:02X}", op);
+            auto& row = p.go(
+                CVarGetInteger("gDeveloperTools.DLViewer.ShowCommandIndex", 1) ? std::to_string(i) + ": " + name : name,
+                "cmd:" + std::to_string(i));
+            if (CVarGetInteger("gDeveloperTools.DLViewer.ShowCommandHex", 0))
+                row.value = fmt::format("{:08X} {:08X}", res->Instructions[i].words.w0, res->Instructions[i].words.w1);
+        }
+        return p.rows;
+    }
+    if (!group.starts_with("cmd:"))
+        return p.rows;
+    size_t i = std::stoul(group.substr(4));
+    if (i >= res->Instructions.size())
+        return p.rows;
+    Gfx g = *reinterpret_cast<Gfx*>(&res->Instructions[i]);
+    int op = (g.words.w0 >> 24) & 255;
+    auto patch = "CMD" + std::to_string(i) + "Debug";
+    auto apply = [path, patch, i](Gfx cmd) { ResourceMgr_PatchGfxByName(path.c_str(), patch.c_str(), i, cmd); };
+    auto& f = p.field("Command type");
+    f.choices = { "Primitive color", "Environment color", "Pipe sync", "Grayscale", "Grayscale color", "No operation" };
+    f.confirm = true;
+    int codes[] = { G_SETPRIMCOLOR, G_SETENVCOLOR, G_RDPPIPESYNC, G_SETGRAYSCALE, G_SETINTENSITY, G_NOOP };
+    for (int n = 0; n < 6; ++n)
+        if (codes[n] == op)
+            f.selected = n;
+    f.write = [apply](int n) {
+        switch (n) {
+            case 0:
+                apply(gsDPSetPrimColor(0, 0, 0, 0, 0, 255));
+                break;
+            case 1:
+                apply(gsDPSetEnvColor(0, 0, 0, 255));
+                break;
+            case 2:
+                apply(gsDPPipeSync());
+                break;
+            case 3:
+                apply(gsSPGrayscale(true));
+                break;
+            case 4:
+                apply(gsDPSetGrayscaleColor(0, 0, 0, 255));
+                break;
+            case 5:
+                apply(gsSPNoOp());
+                break;
+        }
+    };
+    if (op == G_SETGRAYSCALE) {
+        auto& state = p.field("Grayscale enabled");
+        state.toggle = true;
+        state.selected = g.words.w1 != 0;
+        state.write = [g, apply](int v) mutable {
+            g.words.w1 = v;
+            apply(g);
+        };
+    }
+    if (op == G_SETPRIMCOLOR || op == G_SETENVCOLOR || op == G_SETINTENSITY) {
+        const char* names[] = { "Red", "Green", "Blue", "Alpha" };
+        for (int n = 0; n < 4; ++n) {
+            int shift = 24 - 8 * n;
+            auto& c = p.field(names[n]);
+            c.maximum = 255;
+            c.number = (g.words.w1 >> shift) & 255;
+            c.value = std::to_string(int(c.number));
+            c.setNumber = [g, apply, shift](double v) mutable {
+                g.words.w1 = (g.words.w1 & ~(uint32_t(255) << shift)) | (uint32_t(v) << shift);
+                apply(g);
+            };
+        }
+        if (CVarGetInteger("gDeveloperTools.DLViewer.ColorPreview", 1))
+            p.field("Color preview").draw = [v = g.words.w1] {
+                ImGui::ColorButton("##preview",
+                                   { float((v >> 24) & 255) / 255, float((v >> 16) & 255) / 255,
+                                     float((v >> 8) & 255) / 255, float(v & 255) / 255 },
+                                   ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop);
+            };
+    }
+    if (CVarGetInteger("gDeveloperTools.DLViewer.ShowMetadata", 1))
+        p.field("Metadata").value =
+            GetCommandMetadata(reinterpret_cast<Gfx*>(&res->Instructions[i]), op, i, res->Instructions.size());
+    p.action(
+        "Restore command", "Remove patch", [path, patch] { ResourceMgr_UnpatchGfxByName(path.c_str(), patch.c_str()); },
+        true);
+    return p.rows;
 }
 
 void DLViewerWindow::DrawElement() {

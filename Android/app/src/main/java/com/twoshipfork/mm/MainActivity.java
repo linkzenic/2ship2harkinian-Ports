@@ -79,10 +79,34 @@ public class MainActivity extends SDLActivity{
     private boolean supportFilesNeedRefresh;
     private boolean recoverWithoutMods;
     private final AppUpdate updates = new AppUpdate(this);
+    public void updateLaunchNotice(boolean menu, boolean ended, boolean check) {
+        runOnUiThread(() -> {
+            updates.updateLaunchNotice(menu, ended);
+            if (check) updates.check();
+        });
+    }
+
+    private UpdateStrip statusNotice;
+    private void showStatus(String text, int duration) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            runOnUiThread(() -> showStatus(text, duration));
+            return;
+        }
+        if (isFinishing() || isDestroyed()) return;
+        if (statusNotice != null) statusNotice.dismiss();
+        UpdateStrip notice = new UpdateStrip(this, text, null, null, null, null);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) notice.getLayoutParams();
+        lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        notice.setLayoutParams(lp);
+        statusNotice = notice;
+        notice.postDelayed(() -> {
+            notice.dismiss();
+            if (statusNotice == notice) statusNotice = null;
+        }, duration);
+    }
 
     private void setupComplete() {
         setupLatch.countDown();
-        runOnUiThread(updates::check);
     }
 
     @Override
@@ -399,7 +423,7 @@ public class MainActivity extends SDLActivity{
         List<DataRootOption> options = getDataRootOptions();
 
         if (options.size() < 2) {
-            runOnUiThread(() -> new AlertDialog.Builder(this)
+            runOnUiThread(() -> new AlertDialog.Builder(this, R.style.ShipNoticeDialog)
                     .setTitle("Change Data Folder")
                     .setMessage("No alternate writable data folder was found. Insert or mount an SD card and try again.")
                     .setPositiveButton("OK", null)
@@ -416,10 +440,10 @@ public class MainActivity extends SDLActivity{
 
             TextView message = new TextView(this);
             message.setText("Choose where 2S2H stores saves, mods, settings, and support files.");
-            message.setTextColor(Color.BLACK);
+            message.setTextColor(Color.WHITE);
             layout.addView(message);
 
-            AlertDialog dialog = new AlertDialog.Builder(this)
+            AlertDialog dialog = new AlertDialog.Builder(this, R.style.ShipNoticeDialog)
                     .setTitle("Change Data Folder")
                     .setView(layout)
                     .setNegativeButton("Cancel", null)
@@ -430,7 +454,8 @@ public class MainActivity extends SDLActivity{
                 Button optionButton = new Button(this);
                 optionButton.setAllCaps(false);
                 optionButton.setText(option.label);
-                optionButton.setTextColor(Color.BLACK);
+                optionButton.setTextColor(Color.WHITE);
+                optionButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff512e70));
                 optionButton.setOnClickListener((view) -> {
                     dialog.dismiss();
                     Executors.newSingleThreadExecutor()
@@ -469,7 +494,7 @@ public class MainActivity extends SDLActivity{
         }
 
         if (restartRequired) {
-            runOnUiThread(() -> new AlertDialog.Builder(this)
+            runOnUiThread(() -> new AlertDialog.Builder(this, R.style.ShipNoticeDialog)
                     .setTitle("Restart Required")
                     .setMessage("2S2H will use the new data folder after restarting. Existing data was copied when needed; the old folder was left in place.")
                     .setCancelable(false)
@@ -498,10 +523,10 @@ public class MainActivity extends SDLActivity{
 
             TextView message = new TextView(this);
             message.setText("Copying saves, mods, settings, and support files. This may take a few minutes.");
-            message.setTextColor(Color.BLACK);
+            message.setTextColor(Color.WHITE);
             layout.addView(message);
 
-            dataRootMigrationDialog = new AlertDialog.Builder(this)
+            dataRootMigrationDialog = new AlertDialog.Builder(this, R.style.ShipNoticeDialog)
                     .setTitle("Moving Data Folder")
                     .setView(layout)
                     .setCancelable(false)
@@ -536,10 +561,10 @@ public class MainActivity extends SDLActivity{
 
             TextView message = new TextView(this);
             message.setText(text);
-            message.setTextColor(Color.BLACK);
+            message.setTextColor(Color.WHITE);
             layout.addView(message);
 
-            setupProgressDialog = new AlertDialog.Builder(this)
+            setupProgressDialog = new AlertDialog.Builder(this, R.style.ShipNoticeDialog)
                     .setTitle(title)
                     .setView(layout)
                     .setCancelable(false)
@@ -569,7 +594,7 @@ public class MainActivity extends SDLActivity{
             Log.i("setupFiles", "Copied existing data from: " + sourceRoot.getAbsolutePath());
         } catch (IOException e) {
             Log.e("setupFiles", "Failed to copy existing data from: " + sourceRoot.getAbsolutePath(), e);
-            runOnUiThread(() -> Toast.makeText(this, "Could not copy existing data", Toast.LENGTH_LONG).show());
+            runOnUiThread(() -> showStatus("Could not copy existing data", 3500));
         }
     }
 
@@ -597,7 +622,7 @@ public class MainActivity extends SDLActivity{
             File safeModeMarker = new File(targetRootFolder, SAFE_MODE_MARKER);
             try (OutputStream out = new FileOutputStream(safeModeMarker, false)) {
                 out.write(String.valueOf(System.currentTimeMillis()).getBytes());
-                Toast.makeText(this, "Previous startup failed. Mods will be skipped once.", Toast.LENGTH_LONG).show();
+                showStatus("Previous startup failed. Mods will be skipped once.", 3500);
             } catch (IOException e) {
                 Log.w("setupFiles", "Unable to enable recovery startup", e);
             }
@@ -690,7 +715,7 @@ public class MainActivity extends SDLActivity{
         boolean isMissingShipOtr = !shipOtrFile.exists();
 
         if (!targetRootFolder.exists() || isMissingAssets || isMissingShipOtr || supportFilesNeedRefresh) {
-            new AlertDialog.Builder(this)
+            new AlertDialog.Builder(this, R.style.ShipNoticeDialog)
                     .setTitle("Setup Required")
                     .setMessage("Some required files are missing. The app will create them now. This can take a few minutes on SD cards.")
                     .setCancelable(false)
@@ -749,11 +774,11 @@ public class MainActivity extends SDLActivity{
                 throw new IOException("Failed to create assets folder: " + targetAssetsDir.getAbsolutePath());
             }
             AssetCopyUtil.copyAssetsToExternal(this, "assets", targetAssetsDir.getAbsolutePath());
-            runOnUiThread(() -> Toast.makeText(this, "Assets copied", Toast.LENGTH_SHORT).show());
+            runOnUiThread(() -> showStatus("Assets copied", 2000));
         } catch (IOException e) {
             e.printStackTrace();
             setupFailed = true;
-            runOnUiThread(() -> Toast.makeText(this, "Error copying assets", Toast.LENGTH_LONG).show());
+            runOnUiThread(() -> showStatus("Error copying assets", 3500));
         }
 
         File targetShipOtrFile = new File(targetRootFolder, SUPPORT_ARCHIVE);
@@ -772,11 +797,11 @@ public class MainActivity extends SDLActivity{
                 throw new IOException("Bundled support archive is missing the default shader");
             }
             replaceSupportArchive(temporaryShipOtrFile, targetShipOtrFile);
-            runOnUiThread(() -> Toast.makeText(this, "Support archive copied", Toast.LENGTH_SHORT).show());
+            runOnUiThread(() -> showStatus("Support archive copied", 2000));
         } catch (IOException e) {
             e.printStackTrace();
             setupFailed = true;
-            runOnUiThread(() -> Toast.makeText(this, "Error copying support archive", Toast.LENGTH_LONG).show());
+            runOnUiThread(() -> showStatus("Error copying support archive", 3500));
         }
 
         if (setupFailed) {
@@ -852,11 +877,11 @@ public class MainActivity extends SDLActivity{
         }
 
         preferences.edit().putBoolean(PREF_LEGACY_DATA_MIGRATION_COMPLETE, true).apply();
-        runOnUiThread(() -> Toast.makeText(this, "Existing save data checked", Toast.LENGTH_SHORT).show());
+        runOnUiThread(() -> showStatus("Existing save data checked", 2000));
     }
 
     private void showSetupFailure(String message) {
-        runOnUiThread(() -> new AlertDialog.Builder(this)
+        runOnUiThread(() -> new AlertDialog.Builder(this, R.style.ShipNoticeDialog)
                 .setTitle("Setup Failed")
                 .setMessage(message)
                 .setCancelable(false)
@@ -913,7 +938,7 @@ public class MainActivity extends SDLActivity{
                 if (Environment.isExternalStorageManager()) {
                     beginSetupOrChooseDataRoot();
                 } else {
-                    Toast.makeText(this, "Storage permission is required to access files.", Toast.LENGTH_LONG).show();
+                    showStatus("Storage permission is required to access files.", 3500);
                 }
             }
         }
@@ -933,7 +958,7 @@ public class MainActivity extends SDLActivity{
     }
 
     private void showStorageAccessFailure() {
-        runOnUiThread(() -> new AlertDialog.Builder(this)
+        runOnUiThread(() -> new AlertDialog.Builder(this, R.style.ShipNoticeDialog)
                 .setTitle("Storage Permission Required")
                 .setMessage("The app needs file access to create and update the 2S2H folder. Please grant storage access and try again.")
                 .setCancelable(false)
@@ -1162,11 +1187,18 @@ public class MainActivity extends SDLActivity{
         // to the SDL surface below, including moves and release for menu sliders.
         FrameLayout touchLayer = new FrameLayout(this) {
             private boolean utilityGesture;
+            // Classic overlay has no frame loop, so mirror menu transitions without changing user preferences.
+            private final Runnable syncMenu = new Runnable() { public void run() {
+                if (overlayView != null && touchStyle == 0) overlayView.setAlpha(guiTouchMode()==3 ? 0f : 1f);
+                postDelayed(this,100);
+            }};
+            @Override protected void onAttachedToWindow(){super.onAttachedToWindow();post(syncMenu);}
+            @Override protected void onDetachedFromWindow(){removeCallbacks(syncMenu);super.onDetachedFromWindow();}
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
                 if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                     utilityGesture = false;
                     int gui = guiTouchMode();
-                    if (gui == 2) return false;
+                    if (gui == 2 || (gui == 3 && (integrated == null || !integrated.isEditingLayout()))) return false;
                     if (gui == 1 && (integrated == null || !integrated.isEditingLayout())) {
                         if (hitVisible(buttonBack, event)) nativeGamepadBackPressed();
                         else if (hitVisible(buttonToggle, event)) buttonToggle.performClick();

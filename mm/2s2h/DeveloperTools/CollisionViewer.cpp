@@ -1,6 +1,7 @@
 #include "CollisionViewer.h"
 #include "2s2h/BenGui/UIWidgets.hpp"
 
+#include "2s2h/BenGui/MobileRandoFields.h"
 #include <vector>
 #include <string>
 #include <cmath>
@@ -36,6 +37,76 @@ static std::vector<Gfx> cylinderGfx;
 static std::vector<Vtx> cylinderVtx;
 static std::vector<Gfx> sphereGfx;
 static std::vector<Vtx> sphereVtx;
+
+std::vector<MobileSettingField> MobileCollisionFields() {
+    MobileRandoPage page;
+    page.section = "Collision display";
+    page.toggle("Show collision", "gCollisionViewer.Enabled", 0, "Draw collision geometry over the scene.");
+    bool off = !CVarGetInteger("gCollisionViewer.Enabled", 0);
+    page.toggle("Apply shading", "gCollisionViewer.ApplyShading").disabled = off;
+    const std::map<int, std::string> modes = { { 0, ColRenderSettingNames[0] },
+                                               { 1, ColRenderSettingNames[1] },
+                                               { 2, ColRenderSettingNames[2] } };
+    page.section = "Geometry";
+    page.choice("Scene", "gCollisionViewer.SceneCollisionMode", modes).disabled = off;
+    page.choice("Background actors", "gCollisionViewer.BGActorsCollisionMode", modes).disabled = off;
+    page.choice("Collision checks", "gCollisionViewer.ColCheckCollisionMode", modes).disabled = off;
+    page.choice("Water", "gCollisionViewer.WaterboxCollisionMode", modes).disabled = off;
+    page.section = "Colors";
+    struct Entry {
+        const char* name;
+        const char* key;
+        Color_RGBA8 original;
+    };
+    static const Entry colors[] = {
+        { "Normal", "gCollisionViewer.SceneCollisionColor", { 255, 255, 255, 255 } },
+        { "Void", "gCollisionViewer.VoidCollisionColor", { 255, 0, 0, 255 } },
+        { "Entrance", "gCollisionViewer.EntranceCollisionColor", { 0, 255, 0, 255 } },
+        { "Slope", "gCollisionViewer.SlopeCollisionColor", { 255, 255, 128, 255 } },
+        { "Hookshot", "gCollisionViewer.HookshotCollisionColor", { 128, 128, 255, 255 } },
+        { "Water", "gCollisionViewer.WaterboxCollisionColor", { 0, 0, 255, 255 } },
+        { "Object collision", "gCollisionViewer.OCollisionColor", { 255, 255, 255, 255 } },
+        { "Attack receiver", "gCollisionViewer.ACollisionColor", { 0, 0, 255, 255 } },
+        { "Attack hitbox", "gCollisionViewer.ATCollisionColor", { 255, 0, 0, 255 } },
+        { "Special surface", "gCollisionViewer.SpecialSurfaceColor", { 192, 255, 192, 255 } },
+        { "Interactable", "gCollisionViewer.InteractableColor", { 192, 0, 192, 255 } }
+    };
+    for (auto entry : colors) {
+        auto key = std::string(entry.key) + ".Value";
+        auto& f = page.field(entry.name);
+        f.disabled = off;
+        f.draw = [entry, key] {
+            auto color = CVarGetColor(key.c_str(), entry.original);
+            int components[] = { color.r, color.g, color.b };
+            const char* names[] = { "Red", "Green", "Blue" };
+            bool changed = false;
+            for (int i = 0; i < 3; ++i) {
+                ImGui::TextUnformatted(names[i]);
+                ImGui::SetNextItemWidth(-1);
+                ImGui::PushID(i);
+                changed |= ImGui::SliderInt("##channel", &components[i], 0, 255, "%d", ImGuiSliderFlags_NoInput);
+                ImGui::PopID();
+            }
+            if (changed) {
+                color.r = components[0];
+                color.g = components[1];
+                color.b = components[2];
+                CVarSetColor(key.c_str(), color);
+                MobileRandoPage::persist(key.c_str());
+            }
+        };
+    }
+    page.action(
+            "Reset colors", "Reset colors",
+            [] {
+                for (auto& entry : colors)
+                    CVarClear(entry.key);
+                Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
+            },
+            true)
+        .disabled = off;
+    return std::move(page.rows);
+}
 
 // Draws the ImGui window for the collision viewer
 void CollisionViewerWindow::DrawElement() {

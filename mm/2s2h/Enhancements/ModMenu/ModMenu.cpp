@@ -41,7 +41,7 @@ static WidgetInfo tabHotkeyWidget;
 // - any private use character
 #define SEPARATOR "|"
 
-#ifdef __TVOS__
+#if defined(__TVOS__) || defined(__ANDROID__) || defined(__IOS__)
 // A missing name in EnabledMods may simply be a new upload. Persist explicit
 // exclusions separately, including when the last enabled pack is turned off.
 static constexpr char DisabledKey[] = "gSettings.DisabledMods";
@@ -61,7 +61,7 @@ void SetEnabledModsCVarValue() {
     }
 
     CVarSetString(CVAR_ENABLED_MODS_NAME, s.c_str());
-#ifdef __TVOS__
+#if defined(__TVOS__) || defined(__ANDROID__) || defined(__IOS__)
     std::string excluded;
     for (const auto& name : excludedPacks) {
         if (!excluded.empty()) excluded += SEPARATOR;
@@ -167,7 +167,7 @@ void UpdateModFiles(bool init = false, bool reset = false) {
         enabledModFiles.clear();
         enabledModFiles = GetEnabledModsFromCVar();
     }
-#ifdef __TVOS__
+#if defined(__TVOS__) || defined(__ANDROID__) || defined(__IOS__)
     if (init || reset) {
         const std::string saved = CVarGetString(DisabledKey, "");
         excludedPacks = saved.empty() ? std::vector<std::string>{} : StringHelper::Split(saved, SEPARATOR);
@@ -197,7 +197,7 @@ void UpdateModFiles(bool init = false, bool reset = false) {
                 if (!IsValidExtension(extension)) {
                     continue;
                 }
-#ifdef __TVOS__
+#if defined(__TVOS__) || defined(__ANDROID__) || defined(__IOS__)
                 if (std::find(excludedPacks.begin(), excludedPacks.end(), filename) != excludedPacks.end()) {
                     if (filePaths.emplace(filename, p.path()).second) disabledModFiles.push_back(filename);
                     continue;
@@ -211,7 +211,7 @@ void UpdateModFiles(bool init = false, bool reset = false) {
                 }
                 filePaths.emplace(filename, p.path());
             }
-#ifdef __TVOS__
+#if defined(__TVOS__) || defined(__ANDROID__) || defined(__IOS__)
             AfterModChange();
             const auto before = enabledModFiles.size();
             std::erase_if(enabledModFiles, [](const auto& name) { return !filePaths.contains(name); });
@@ -265,7 +265,7 @@ void DisableMod(std::string file) {
     AfterModChange();
 }
 
-#ifdef __TVOS__
+#if defined(__TVOS__) || defined(__ANDROID__) || defined(__IOS__)
 bool TVChangeMod(const std::string& name, TVPackAction action) {
     auto it = std::find(enabledModFiles.begin(), enabledModFiles.end(), name);
     if (action == TVPackAction::Enable) {
@@ -370,6 +370,7 @@ void DrawMods(bool enabled) {
 }
 
 bool editing = false;
+bool ModMenuEditingPacks(){return editing;}
 
 void ModMenuWindow::DrawElement() {
     BenGui::mBenMenu->MenuDrawItem(enableModsWidget, 200, THEME_COLOR);
@@ -409,7 +410,7 @@ void ModMenuWindow::DrawElement() {
                                   "to save this change.",
                                   "Clear", "Cancel", [&]() {
                                       enabledModFiles.clear();
-#ifdef __TVOS__
+#if defined(__TVOS__) || defined(__ANDROID__) || defined(__IOS__)
                                       excludedPacks.clear();
                                       disabledModFiles.clear();
 #endif

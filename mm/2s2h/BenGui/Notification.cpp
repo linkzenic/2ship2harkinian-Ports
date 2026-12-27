@@ -1,5 +1,8 @@
 
 #include "Notification.h"
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+#include "NoticeSkin.h"
+#endif
 #include <libultraship/libultraship.h>
 
 extern "C" {
@@ -41,7 +44,11 @@ void Window::Draw() {
             return;
     }
 
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(0,0,0,0));
+#else
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, CVarGetFloat("gNotifications.BgOpacity", 0.5f)));
+#endif
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 4.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f * CVarGetFloat("gNotifications.Size", 1.8f), 6.0f));
@@ -53,7 +60,7 @@ void Window::Draw() {
 
         ImGui::SetNextWindowViewport(vp->ID);
         if (notification.remainingTime < 4.0f) {
-            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, (notification.remainingTime - 1) / 3.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, std::max(0.f, (notification.remainingTime - 1) / 3.0f));
         } else {
             ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 1.0f);
         }
@@ -87,6 +94,9 @@ void Window::Draw() {
         }
 
         ImGui::SetWindowPos(notificationPos);
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+        NoticeSkin::backdrop(std::clamp(CVarGetFloat("gNotifications.BgOpacity", 0.5f), 0.f, 1.f));
+#endif
         ImGui::AlignTextToFramePadding();
 
         if (notification.itemIcon != nullptr) {

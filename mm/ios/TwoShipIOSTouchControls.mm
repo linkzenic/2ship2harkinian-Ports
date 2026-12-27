@@ -34,7 +34,7 @@ constexpr int kAxisRightTrigger = 5;
 SDL_Joystick* sJoystick = nullptr;
 int sJoystickIndex = -1;
 std::atomic_bool sMenuToggleRequested(false);
-std::atomic_bool sMenuVisible(false);
+std::atomic_int sMenuVisible(0);
 std::atomic_bool sClassicTouchVisible(false);
 std::atomic_uint16_t sTouchButtons(0);
 std::atomic_uint16_t sPendingTouchButtons(0);
@@ -668,7 +668,8 @@ static void ApplyState() {
         sOverlay.frame = window.bounds;
         [window addSubview:sOverlay];
     }
-    [sOverlay setMenuVisible:sMenuVisible.load()];
+    [sOverlay setMenuVisible:sMenuVisible.load()!=0];
+    sOverlay.hidden = sMenuVisible.load()==2;
     [window bringSubviewToFront:sOverlay];
 }
 
@@ -700,7 +701,7 @@ void TwoShipIOS_SetTouchLeftStickFloating(int floating) {
 }
 
 void TwoShipIOS_SetTouchControlsMenuVisible(int visible) {
-    const bool newValue = visible != 0;
+    const int newValue = visible;
     if (sMenuVisible.exchange(newValue) == newValue) {
         return;
     }

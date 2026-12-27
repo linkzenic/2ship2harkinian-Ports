@@ -4,6 +4,12 @@
 #include <string>
 #include "UIWidgets.hpp"
 #include "BenGui.hpp"
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+#define TWO_SHIP_NOTICE_MODAL
+#include "NoticeSkin.h"
+#include "BenPort.h"
+#include "MobileMenuSkin.inc"
+#endif
 
 struct BenModal {
     std::string title_;
@@ -24,7 +30,7 @@ bool closePopup = false;
 #include <ship/window/Window.h>
 #include <ship/window/gui/Gui.h>
 
-enum TouchGuiMode { Gameplay, MenuOpen, PopupOpen };
+enum TouchGuiMode { Gameplay, MenuOpen, PopupOpen, ModernMenuOpen };
 static std::atomic<int> touchGuiMode{Gameplay};
 extern "C" JNIEXPORT jint JNICALL Java_com_twoshipfork_mm_MainActivity_guiTouchMode(JNIEnv*, jobject) {
     return touchGuiMode.load();
@@ -35,7 +41,9 @@ void BenModalWindow::Draw() {
 #ifdef __ANDROID__
     // This window is drawn in both the extractor's GUI-only loop and normal gameplay.
     bool popup = !modals.empty() || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
-    touchGuiMode = popup ? PopupOpen : Ship::Context::GetRawInstance()->GetWindow()->GetGui()->GetMenuOrMenubarVisible() ? MenuOpen : Gameplay;
+    auto gui=Ship::Context::GetRawInstance()->GetWindow()->GetGui();
+    const bool modern=gui->GetMenu() && gui->GetMenu()->IsVisible() && CVarGetInteger("gSettings.Menu.MobileStyle",0)==0;
+    touchGuiMode = modern ? ModernMenuOpen : popup ? PopupOpen : gui->GetMenuOrMenubarVisible() ? MenuOpen : Gameplay;
 #endif
     if (!IsVisible()) {
         return;
@@ -63,13 +71,22 @@ void BenModalWindow::DrawElement() {
         ImGui::SetNextWindowPos(workCenter, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSizeConstraints(
             ImVec2(0.0f, 0.0f), ImVec2(viewport->WorkSize.x * 0.9f, viewport->WorkSize.y * 0.9f));
+#ifdef TWO_SHIP_NOTICE_MODAL
+        MobileSkin::MobileDialog card(OTRGlobals::Instance ? OTRGlobals::Instance->fontStandardLargest : nullptr,
+                                      {NoticeSkin::top, NoticeSkin::bottom, NoticeSkin::bottom}, false);
+#endif
         if (ImGui::BeginPopupModal(curModal.title_.c_str(), NULL,
                                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize |
                                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
+#ifdef TWO_SHIP_NOTICE_MODAL
+            card.drawBackdrop();
+#endif
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + viewport->WorkSize.x * 0.8f);
             ImGui::TextWrapped("%s", curModal.message_.c_str());
             ImGui::PopTextWrapPos();
+#ifndef TWO_SHIP_NOTICE_MODAL
             UIWidgets::PushStyleButton(THEME_COLOR);
+#endif
             if (ImGui::Button(curModal.button1_.c_str())) {
                 if (curModal.button1callback_ != nullptr) {
                     curModal.button1callback_();
@@ -77,10 +94,14 @@ void BenModalWindow::DrawElement() {
                 ImGui::CloseCurrentPopup();
                 modals.erase(modals.begin());
             }
+#ifndef TWO_SHIP_NOTICE_MODAL
             UIWidgets::PopStyleButton();
+#endif
             if (curModal.button2_ != "") {
                 ImGui::SameLine();
+#ifndef TWO_SHIP_NOTICE_MODAL
                 UIWidgets::PushStyleButton(THEME_COLOR);
+#endif
                 if (ImGui::Button(curModal.button2_.c_str())) {
                     if (curModal.button2callback_ != nullptr) {
                         curModal.button2callback_();
@@ -88,7 +109,9 @@ void BenModalWindow::DrawElement() {
                     ImGui::CloseCurrentPopup();
                     modals.erase(modals.begin());
                 }
+#ifndef TWO_SHIP_NOTICE_MODAL
                 UIWidgets::PopStyleButton();
+#endif
             }
             ImGui::EndPopup();
         }

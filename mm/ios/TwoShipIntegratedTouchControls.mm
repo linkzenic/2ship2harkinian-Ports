@@ -216,7 +216,7 @@ UIFont* TouchFont(CGFloat size) {
     [label drawInRect:rect withAttributes:@{NSFontAttributeName:font,NSForegroundColorAttributeName:color,NSParagraphStyleAttributeName:paragraph}];
 }
 - (void)drawRect:(CGRect)rect {
-    if(_suspended)return;
+    if(_suspended || (!_editing && (_state & (1<<18))))return;
     CGContextRef context=UIGraphicsGetCurrentContext();float u=_layout.unit;
     if(_editing) { [Color(0x080b12,.94) setFill];UIRectFill(self.bounds); }
     if (_config.style==3 && (_editing || (_shown && !_menuVisible && !(_state&1))) &&
@@ -310,7 +310,7 @@ UIFont* TouchFont(CGFloat size) {
 }
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
     if(_editing)return self;
-    if(_suspended||self.hidden)return nil;
+    if(_suspended||self.hidden||(_state & (1<<18)))return nil;
     for(auto& c:_layout.controls) if(c.key!="pad"&&_placement.visible(c.key)&&c.stick<0&&c.bounds.contains(point.x,point.y)&&
         ((!(_state&1)&&!_menuVisible)||c.key=="settings"||c.key=="eye"))return self;
     if(!(_state&1)&&!_menuVisible)for(auto& c:_layout.controls)if(c.stick>=0&&_placement.visible(c.key)&&

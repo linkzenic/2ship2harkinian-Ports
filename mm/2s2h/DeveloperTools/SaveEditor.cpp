@@ -2525,6 +2525,6 @@ void SaveEditorWindow::InitElement() {
     }
 }
 
-#ifdef __TVOS__
+#if defined(__TVOS__) || defined(__ANDROID__) || defined(__IOS__)
 #include "TVSaveEditor.inc"
 #endif

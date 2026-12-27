@@ -1,47 +1,13 @@
 // Included inside namespace Ship on Apple TV. UIKit owns the presentation;
 // evaluation, callbacks and all game state stay on the game thread.
 namespace {
-struct TVControl {
-    TVSettings::Row row;
-    std::vector<std::pair<int, std::string>> choices;
-    int selection = 0;
-    bool needsConfirmation = false;
-    int stepMedium=10, stepLarge=100;
-    bool movingClock=false;
-    std::function<void(int)> apply;
-    std::function<void()> action;
-    std::function<void(int,TVSettings::Row&)> adjust;
-    std::vector<TVSettings::Option> options;
-};
-#include "TVBindings.inc"
+#include "SharedSettingsRows.inc"
 struct TVTab {
     std::string title;
     std::vector<std::pair<std::string, std::string>> sections;
 };
 // Map the shared settings registry to Apple TV pages, without changing Classic's order.
-enum TVPage { TVGeneral, TVVideo, TVInput, TVGameplay, TVModes, TVCheats, TVSaves, TVAudio, TVMods, TVRando, TVTools, TVPageCount };
-int TVTabFor(const std::string& header, const std::string& section) {
-    if (header=="Rando") return TVRando;
-    if (header=="Settings") {
-        if (section=="Graphics" || section=="Overlay") return TVVideo;
-        if (section=="Controls" || section=="Controller HUD" || section=="Input Viewer") return TVInput;
-        if (section=="iCloud") return TVSaves;
-        if (section=="Audio") return TVAudio;
-        if (section=="Presets") return TVModes;
-        if (section=="Mod Menu") return TVMods;
-        return TVGeneral;
-    }
-    if (header=="Enhancements") {
-        if (section=="Graphics" || section=="HUD Editor" || section=="Cosmetic Editor") return TVVideo;
-        if (section=="Camera") return TVInput;
-        if (section=="Cheats") return TVCheats;
-        if (section=="Difficulty Options") return TVModes;
-        if (section=="Audio Editor") return TVAudio;
-        if (section=="Time Splits") return TVTools;
-        return TVGameplay;
-    }
-    return TVTools;
-}
+
 
 // Use registry sections and their separator headings, not row offsets: disabled
 // options, platform-specific columns and conditional enhancements can move.
@@ -63,7 +29,7 @@ std::string TVSubTab(const std::string& key,const std::string& section,const std
     if (section=="Graphics") {
         if (key=="Settings") return "Display";
         if (group=="Clock") return "HUD & Alerts";
-        if (label=="Use Alternate Assets") return "Graphics Packs";
+        if (label=="Use Alternate Assets") return "Mods";
         return "Visuals";
     }
     if (section=="Overlay") return "HUD & Alerts";
@@ -93,7 +59,7 @@ std::string TVSubTab(const std::string& key,const std::string& section,const std
         return "Abilities";
     }
     if (section=="Audio") return "Volume";
-    if (section=="Mod Menu") return "Graphics Packs";
+    if (section=="Mod Menu") return "Mods";
     return section;
 }
 
@@ -140,114 +106,7 @@ struct TVNavigation {
     }
 };
 
-void TVWidgetControl(WidgetInfo& item, TVControl& c) {
-    const char* key = item.cVar;
-    auto commit = [&item,key]() {
-        if (key && *key) {
-            Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
-            ShipInit::Init(key);
-        }
-        if (item.callback) item.callback(item);
-    };
-    if (item.type==WIDGET_CVAR_CHECKBOX || item.type==WIDGET_CHECKBOX) {
-        auto* opt=static_cast<UIWidgets::CheckboxOptions*>(item.options.get());
-        auto* ptr=item.type==WIDGET_CHECKBOX?std::get<bool*>(item.valuePointer):nullptr;
-        if (!ptr && item.type==WIDGET_CHECKBOX) { c.row.disabled=true; return; }
-        c.row.toggle=ptr ? *ptr : CVarGetInteger(key,opt->defaultValue)!=0;
-        c.row.value=c.row.toggle?"On":"Off";
-        c.choices={{0,"Off"},{1,"On"}};
-        c.selection=c.row.toggle;
-        c.apply=[=](int value) {
-            if (ptr) *ptr=value!=0;
-            else CVarSetInteger(key,value);
-            commit();
-        };
-    } else if (item.type==WIDGET_CVAR_COMBOBOX || item.type==WIDGET_COMBOBOX) {
-        auto* opt=static_cast<UIWidgets::ComboboxOptions*>(item.options.get());
-        auto* ptr=item.type==WIDGET_COMBOBOX?std::get<int32_t*>(item.valuePointer):nullptr;
-        if (!ptr && item.type==WIDGET_COMBOBOX) { c.row.disabled=true; return; }
-        const int value=ptr?*ptr:CVarGetInteger(key,opt->defaultIndex);
-        if (auto opts=std::get_if<UIWidgets::ComboMap_t>(&opt->comboVariant);opts && *opts) {
-            for (auto& [id,label]:**opts) if (label && *label) c.choices.emplace_back(id,label);
-            std::sort(c.choices.begin(),c.choices.end());
-        } else if (auto vec=std::get_if<UIWidgets::ComboVec_t>(&opt->comboVariant);vec && *vec) {
-            for (int i=0;i<(int)(*vec)->size();++i) if (auto label=(*vec)->at(i);label && *label)
-                c.choices.emplace_back(i,label);
-        }
-        for (int i=0;i<(int)c.choices.size();++i) if (c.choices[i].first==value) c.selection=i;
-        if (c.choices.empty()) { c.row.disabled=true;return; }
-        c.row.value=c.choices[c.selection].second;
-        c.apply=[=](int selected) {
-            if (ptr) *ptr=selected;
-            else CVarSetInteger(key,selected);
-            commit();
-        };
-    } else if (item.type==WIDGET_CVAR_SLIDER_INT || item.type==WIDGET_SLIDER_INT) {
-        auto* opt=static_cast<UIWidgets::IntSliderOptions*>(item.options.get());
-        auto* ptr=item.type==WIDGET_SLIDER_INT?std::get<int32_t*>(item.valuePointer):nullptr;
-        if (!ptr && item.type==WIDGET_SLIDER_INT) { c.row.disabled=true;return; }
-        const int32_t v=ptr?*ptr:CVarGetInteger(key,opt->defaultValue);
-        auto display=[=](TVSettings::Row& row, int32_t value) {
-            row.value=std::to_string(value);
-            row.range={std::to_string(opt->min),std::to_string(opt->max),
-                       (double(value)-opt->min)/std::max(1.,double(opt->max)-opt->min)};
-        };
-        display(c.row,v);
-        c.adjust=[=](int step,TVSettings::Row& row) {
-            int32_t value=(int32_t)std::clamp<int64_t>((int64_t)v+(int64_t)step*opt->step,opt->min,opt->max);
-            if (value==v) return;
-            if (ptr) *ptr=value;
-            else CVarSetInteger(key,value);
-            commit();
-            display(row,value);
-        };
-    } else if (item.type==WIDGET_CVAR_SLIDER_FLOAT || item.type==WIDGET_SLIDER_FLOAT) {
-        auto* opt=static_cast<UIWidgets::FloatSliderOptions*>(item.options.get());
-        auto* ptr=item.type==WIDGET_SLIDER_FLOAT?std::get<float*>(item.valuePointer):nullptr;
-        if (!ptr && item.type==WIDGET_SLIDER_FLOAT) { c.row.disabled=true;return; }
-        const float v=ptr?*ptr:CVarGetFloat(key,opt->defaultValue);
-        auto format=[=](float n) {
-            return opt->isPercentage?fmt::format("{:.0f}%",n*100):fmt::format("{:.2f}",n);
-        };
-        auto display=[=](TVSettings::Row& row,float value) {
-            row.value=format(value);
-            row.range={format(opt->min),format(opt->max),
-                       opt->max>opt->min?(value-opt->min)/(opt->max-opt->min):0.};
-        };
-        display(c.row,v);
-        c.adjust=[=](int step,TVSettings::Row& row) {
-            float value=std::clamp(v+step*opt->step,opt->min,opt->max);
-            if (value==v) return;
-            if (ptr) *ptr=value;
-            else CVarSetFloat(key,value);
-            commit();
-            display(row,value);
-        };
-    } else if (item.type==WIDGET_CVAR_BTN_SELECTOR) {
-        auto* opt=static_cast<UIWidgets::BtnSelectorOptions*>(item.options.get());
-        const int mask=CVarGetInteger(key,opt->defaultValue);
-        for (const auto& [name,bit]:UIWidgets::buttonMap) {
-            if (!bit) continue;
-            if (mask & bit) {
-                if (!c.row.value.empty()) c.row.value+=" + ";
-                c.row.value+=name;
-            }
-            c.options.push_back({name, (mask & bit)!=0, {"Off","On"}, [=](int enabled) {
-                const int current=CVarGetInteger(key,opt->defaultValue);
-                CVarSetInteger(key,enabled ? current|bit : current&~bit);
-                commit();
-            }});
-        }
-        if (c.row.value.empty()) c.row.value="None";
-    } else if (item.type==WIDGET_BUTTON && item.callback) {
-        c.action=[&item]{item.callback(item);};
-        c.row.value="Select";
-    } else {
-        c.row.disabled=true;
-        c.row.value="Classic only";
-        c.row.help="Use General → Menu Style → Classic for this editor.";
-    }
-}
+
 } // namespace
 
 void Menu::DrawTVSettings(bool opening) {
@@ -265,9 +124,7 @@ void Menu::DrawTVSettings(bool opening) {
         nav.held=ImGuiKey_None;
         nav.letter.clear();
         nav.group.clear();
-        std::vector<TVTab> all={{"GENERAL"},{"VIDEO"},{"INPUT"},{"GAMEPLAY"},{"MODES"},
-                                {"CHEATS"},{"SAVES"},{"AUDIO"},{"MODS"},{"RANDO"},{"TOOLS"}};
-        IM_ASSERT(all.size()==TVPageCount);
+        std::array<TVTab, TVPageCount> all{};
         for (const auto& key:menuOrder) {
             auto& tab=menuEntries.at(key);
             for (auto& name:tab.sidebarOrder) {
@@ -275,17 +132,24 @@ void Menu::DrawTVSettings(bool opening) {
                 // The Classic editors only register standalone windows. Don't make empty TV pages.
                 if (name.ends_with(" Editor") || name=="Time Splits" || name=="Touch Controls" || name=="Dual Screen") continue;
                 if (key=="Dev Tools" && name!="General") continue;
-                all.at(TVTabFor(key,name)).sections.emplace_back(key,name);
-                if (key=="Settings" && name=="General") all[TVSaves].sections.emplace_back(key,name);
+                int destination = TVTabFor(key,name);
+                if (destination == TVMods || (key=="Settings" && name=="iCloud")) destination = TVGeneral;
+                all.at(destination).sections.emplace_back(key,name);
                 if (key=="Enhancements" && name=="Gameplay") {
                     all[TVModes].sections.emplace_back(key,name);
-                    all[TVSaves].sections.emplace_back(key,name);
                 }
-                if (key=="Enhancements" && name=="Graphics") all[TVMods].sections.emplace_back(key,name);
+                if (key=="Enhancements" && name=="Graphics") all[TVGeneral].sections.emplace_back(key,name);
             }
         }
         pages.clear();
-        for (auto& p:all) if (!p.sections.empty()) pages.emplace_back(std::move(p));
+        for (const auto& tab : portMenuTabs) {
+            auto& p = all[tab.id];
+            // Editor is populated from the active save, not the widget registry.
+            if (p.sections.empty() && tab.id != TVSaves) continue;
+            p.title = tab.title;
+            for (char& ch : p.title) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+            pages.emplace_back(std::move(p));
+        }
         if (pages.empty()) return;
         nav.tab=std::clamp(nav.tab,0,(int)pages.size()-1);
     }
@@ -330,9 +194,9 @@ void Menu::DrawTVSettings(bool opening) {
     }();
     if (previewSaves || (tourStep && !tour)) {
         previewSaves=false;
-        for (int i=0;i<int(pages.size());++i) if (pages[i].title=="SAVES") {
+        for (int i=0;i<int(pages.size());++i) if (pages[i].title=="EDITOR") {
             nav.tab=i;
-            nav.subTabs["SAVES"]="Save Editor";
+            nav.subTabs["EDITOR"]="Save Editor";
             break;
         }
     }
@@ -341,8 +205,8 @@ void Menu::DrawTVSettings(bool opening) {
         return mode && std::strcmp(mode,"mods")==0;
     }();
     if (previewMods) {
-        for (int i=0;i<int(pages.size());++i) if (pages[i].title=="MODS") nav.tab=i;
-        nav.subTabs["MODS"]="Graphics Packs";
+        for (int i=0;i<int(pages.size());++i) if (pages[i].title=="SYSTEM") nav.tab=i;
+        nav.subTabs["SYSTEM"]="Mods";
     }
     static bool previewBindings=[] {
         const char* mode=std::getenv("TWO_SHIP_TVOS_MENU_PREVIEW");
@@ -367,12 +231,9 @@ void Menu::DrawTVSettings(bool opening) {
         const auto sub=TVSubTab(key,source,heading,c.row.name);
         // Route shared sources exactly once, even in the A–Z index.
         if (!browsing) {
-            if (source=="General" && key=="Settings" &&
-                (page.title=="SAVES")!=(sub=="Transfers")) return;
-            if (source=="Gameplay" && ((page.title=="SAVES")!=(sub=="Saving" || sub=="Three-Day Cycle") ||
-                                      (page.title=="MODES")!=(sub=="Game Modes"))) return;
+            if (source=="Gameplay" && (page.title=="MODES")!=(sub=="Game Modes")) return;
             if (source=="Graphics" && key=="Enhancements" &&
-                (page.title=="MODS")!=(sub=="Graphics Packs")) return;
+                (page.title=="SYSTEM")!=(sub=="Mods")) return;
         }
         if (browsing) {
             if (c.row.name.empty() || c.row.disabled) return;
@@ -417,7 +278,7 @@ void Menu::DrawTVSettings(bool opening) {
             const auto& disabled=::GetModFiles(false);
             if (enabled.empty() && disabled.empty()) {
                 TVControl empty;
-                empty.row={"No packs installed","","Upload packs using General → Transfers, then relaunch 2 Ship.",section,-1,true};
+                empty.row={"No packs installed","","Upload packs using System → Transfers, then relaunch 2 Ship.",section,-1,true};
                 add(std::move(empty),key,section);
             }
             for (size_t i=0;i<enabled.size();++i) {
@@ -433,7 +294,7 @@ void Menu::DrawTVSettings(bool opening) {
                 pack.apply=[name,i](int action) {
                     if (!::TVChangeMod(name,static_cast<TVPackAction>(action))) return;
                     if (nav.letter.empty()) {
-                        auto& pos=nav.positions[{"MODS","Graphics Packs"}];
+                        auto& pos=nav.positions[{"SYSTEM","Mods"}];
                         const auto& list=::GetModFiles(true);
                         const auto it=std::find(list.begin(),list.end(),name);
                         if (it!=list.end()) pos+=int(it-list.begin())-int(i);
@@ -579,7 +440,7 @@ void Menu::DrawTVSettings(bool opening) {
             }
         }
     }
-    if (page.title=="SAVES" && !browsing) {
+    if (page.title=="EDITOR" && !browsing) {
         const bool ready=TVSave::Loaded();
         if (!ready) nav.save.back();
         if (ready) {
@@ -595,7 +456,7 @@ void Menu::DrawTVSettings(bool opening) {
             add(std::move(notice),"Settings","Save Editor");
         }
     }
-    if (page.title=="GENERAL" && !browsing) {
+    if (page.title=="SYSTEM" && !browsing) {
         TVControl index;
         index.row={"Find Setting","A – Z","Choose the first letter to browse settings across every tab.","Quick access"};
         index.choices.emplace_back(0,"Cancel");
@@ -615,10 +476,10 @@ void Menu::DrawTVSettings(bool opening) {
                 screen.subTabs.push_back(label);
         }
         static const std::vector<std::string> order={
-            "Display","Visuals","HUD & Alerts","Controllers","Aiming","Gyro","Camera","Controller HUD","Input Viewer",
+            "General","Mods","iCloud","Display","Visuals","HUD & Alerts","Controllers","Aiming","Gyro","Camera","Controller HUD","Input Viewer",
             "Quality of Life","Accessibility","Items","Masks","Songs","Time Savers","Fixes & Restorations","Game Modes","Difficulty",
-            "Minigames","Presets","Resources","Abilities","Time & Speed","Saving","Three-Day Cycle","Save Editor","iCloud","Transfers",
-            "Graphics Packs","File Transfer","Setup","Logic","Checks","Trackers"
+            "Minigames","Presets","Resources","Abilities","Time & Speed","Saving","Three-Day Cycle","Save Editor","Transfers",
+            "File Transfer","Setup","Logic","Checks","Trackers"
         };
         std::stable_sort(screen.subTabs.begin(),screen.subTabs.end(),[](const auto& a,const auto& b){
             return std::find(order.begin(),order.end(),a)<std::find(order.begin(),order.end(),b);
@@ -653,7 +514,7 @@ void Menu::DrawTVSettings(bool opening) {
         empty.row={browsing?"No matching settings":"No options here","","Change tabs with the shoulder buttons.",page.title,-1,true};
         controls.push_back(std::move(empty));
     }
-    if (sub!="Save Editor" || page.title!="SAVES" || browsing) nav.save.back();
+    if (sub!="Save Editor" || page.title!="EDITOR" || browsing) nav.save.back();
     if (!nav.save.category.empty()) nav.save.rows(controls);
     const bool editingSave=!nav.save.category.empty();
     if (editingSave) screen.subTabs[screen.subTab]="Editor: "+nav.save.category;

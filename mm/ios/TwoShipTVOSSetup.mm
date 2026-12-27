@@ -1,3 +1,4 @@
+#import "TwoShipNotice.h"
 #import <UIKit/UIKit.h>
 
 #include "TwoShipTVOSSetup.h"
@@ -38,16 +39,9 @@ void TwoShipTVOS_ShowSetupPrompt(const char* message, const char* actionTitle) {
             setupAction.store(TwoShipTVOSSetupAction::Unavailable);
             return;
         }
-        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Transfer Game Data"
-                                                                       message:body
-                                                                preferredStyle:UIAlertControllerStyleAlert];
-        UIAlertAction* primary = [UIAlertAction actionWithTitle:button style:UIAlertActionStyleDefault
-            handler:^(UIAlertAction*) { setupAction.store(TwoShipTVOSSetupAction::Continue); }];
-        [alert addAction:primary];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Exit" style:UIAlertActionStyleCancel
-            handler:^(UIAlertAction*) { setupAction.store(TwoShipTVOSSetupAction::Exit); }]];
-        alert.preferredAction = primary;
-        [presenter presentViewController:alert animated:NO completion:nil];
+        TwoShipPresentNotice(presenter, @"Transfer Game Data", body, button, ^{
+            setupAction.store(TwoShipTVOSSetupAction::Continue);
+        }, @"Exit", ^{ setupAction.store(TwoShipTVOSSetupAction::Exit); });
     });
 }
 

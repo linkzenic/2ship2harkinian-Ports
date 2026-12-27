@@ -6,6 +6,7 @@
 #include <sstream>
 
 #include "2s2h/BenGui/UIWidgets.hpp"
+#include "2s2h/BenGui/MobileRandoFields.h"
 #include "2s2h/GameInteractor/GameInteractor.h"
 #include "2s2h/ShipUtils.h"
 
@@ -377,6 +378,56 @@ void EventLogWindow::DrawElement() {
 
         ImGui::EndTable();
     }
+}
+
+std::vector<MobileSettingField> MobileEventLogFields() {
+    MobileRandoPage p;p.section="Event log";
+    auto& enabled = p.toggle("Record events", "gEventLog.Enabled");
+    auto toggle = enabled.write;
+    enabled.write = [toggle](int on) {
+        toggle(on);
+        RegisterEventLogHooks();
+    };
+    auto& entries = p.field("Recorded events");
+    entries.value = std::to_string(eventLogEntries.size());
+    entries.draw = [] {
+        bool any = false;
+        for (auto& entry : eventLogEntries) {
+            auto type = eventLogEntryTypeNames[entry.type];
+            if (!CVarGetInteger((std::string("gEventLog.Filter.") + type).c_str(), 1))
+                continue;
+            ImGui::TextWrapped("%s  %s: %s", entry.timestamp.c_str(), type, entry.meta.c_str());
+            any = true;
+        }
+        if (!any)
+            ImGui::TextDisabled("No matching events.");
+    };
+    auto& max = p.field("Maximum entries");
+    max.value = std::to_string(CVarGetInteger("gEventLog.MaxEntries", 1000));
+    max.setText = [](const std::string& text) {
+        if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos)
+            return;
+        char* end = nullptr;
+        auto n = strtoll(text.c_str(), &end, 10);
+        if (n > INT32_MAX)
+            return;
+        CVarSetInteger("gEventLog.MaxEntries", int(n));
+        MobileRandoPage::persist("gEventLog.MaxEntries");
+        TrimEventLog();
+    };
+    p.action("Clear recorded events", "Clear log", [] { eventLogEntries.clear(); }, true);
+    p.section = "Show event types";
+    for (auto type : eventLogEntryTypeNames) {
+        auto key = std::string("gEventLog.Filter.") + type;
+        auto& f = p.field(type);
+        f.toggle = true;
+        f.selected = CVarGetInteger(key.c_str(), 1);
+        f.write = [key](int on) {
+            CVarSetInteger(key.c_str(), on);
+            MobileRandoPage::persist(key.c_str());
+        };
+    }
+    return std::move(p.rows);
 }
 
 void EventLogWindow::InitElement() {

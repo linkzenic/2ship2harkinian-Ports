@@ -682,8 +682,7 @@ void PresetManager_RefreshPresets() {
     // Add all files in the presets folder to the list of presets
     for (const auto& entry : std::filesystem::directory_iterator(presetsFolderPath)) {
         if (entry.is_regular_file()) {
-            std::string fileName = entry.path().filename().string();
-            fileName.erase(fileName.find_last_of('.'));
+            std::string fileName = entry.path().stem().string();
 
             try {
                 // Read the file
@@ -797,7 +796,7 @@ void PresetManager_ApplyPreset(nlohmann::json j) {
 }
 
 // Copies 2ship2harkinian.json to the presets folder, then removes everything except the CVars block
-void PresetManager_CreatePreset(std::string presetName) {
+static bool PresetManager_CreatePreset(std::string presetName) {
     try {
         const std::filesystem::path presetsFolderPath = PresetManager_GetPresetsFolderPath();
         std::ifstream existingFileStream(Ship::Context::GetPathRelativeToAppDirectory("2ship2harkinian.json"));
@@ -817,12 +816,34 @@ void PresetManager_CreatePreset(std::string presetName) {
         std::string presetFileName = presetName + ".json";
         const std::filesystem::path newPresetFilePath = presetsFolderPath / presetFileName;
         std::ofstream newFileStream(newPresetFilePath);
+        newFileStream.exceptions(std::ios::badbit | std::ios::failbit);
         newFileStream << newJson.dump(4);
 
         newFileStream.close();
 
         PresetManager_RefreshPresets();
-    } catch (...) { Notification::Emit({ .suffix = "Failed to create preset" }); }
+        return true;
+    } catch (...) { Notification::Emit({ .suffix = "Failed to create preset" }); return false; }
+}
+
+std::string PresetManager_Folder(){return PresetManager_GetPresetsFolderPath().string();}
+std::string PresetManager_Categories(const std::string& name){
+    std::string result;auto it=presets.find(name);
+    if(it!=presets.end())for(const auto& category:it->second.second){if(!result.empty())result+=", ";result+=category;}
+    return result;
+}
+// The mobile create form creates a new file; it never replaces an existing preset.
+std::string PresetManager_CreateNew(const std::string& name){
+    if(name.empty() || name.find_first_not_of(' ')==std::string::npos || name=="." || name==".." ||
+       name.size()>96 || name.find_first_of("/\\:")!=std::string::npos ||
+       std::any_of(name.begin(),name.end(),[](unsigned char c){return c<32;}))
+        return "Enter a file name without path separators.";
+    std::error_code ec;
+    if(presets.contains(name)||std::filesystem::exists(PresetManager_GetPresetsFolderPath()/(name+".json"),ec))
+        return "A preset already uses that name. Choose another.";
+    if(ec)return "The presets folder could not be checked.";
+    Ship::Context::GetRawInstance()->GetConsoleVariables()->Save();
+    return PresetManager_CreatePreset(name)?"":"Could not save the preset. Check the presets folder.";
 }
 
 std::vector<std::string> PresetManager_GetPresetNames() {

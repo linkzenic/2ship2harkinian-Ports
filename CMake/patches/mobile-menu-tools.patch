@@ -1,0 +1,147 @@
+diff --git a/include/libultraship/window/gui/GfxDebuggerWindow.h b/include/libultraship/window/gui/GfxDebuggerWindow.h
+index ae79e95a..157dd6bc 100644
+--- a/include/libultraship/window/gui/GfxDebuggerWindow.h
++++ b/include/libultraship/window/gui/GfxDebuggerWindow.h
+@@ -27,6 +27,7 @@ class GfxDebuggerWindow : public Ship::GuiWindow {
+   public:
+     using GuiWindow::GuiWindow;
+     virtual ~GfxDebuggerWindow();
++    void DrawInspectorPanel(int section);
+ 
+   protected:
+     /** @brief Caches a weak reference to the Fast3D interpreter on first init. */
+@@ -45,7 +46,7 @@ class GfxDebuggerWindow : public Ship::GuiWindow {
+      * @param gfxPath   Full path from the root to @p cmd (for context/breadcrumbs).
+      * @param parentPosY Y position of the parent node (used for connector lines).
+      */
+-    void DrawDisasNode(const Fast::F3DGfx* cmd, std::vector<const Fast::F3DGfx*>& gfxPath, float parentPosY) const;
++    void DrawDisasNode(const Fast::F3DGfx* cmd, std::vector<const Fast::F3DGfx*>& gfxPath, float parentPosY, bool inlineOnly = false) const;
+ 
+     /** @brief Renders the top-level disassembly tree for the last captured breakpoint. */
+     void DrawDisas();
+diff --git a/include/ship/window/gui/ConsoleWindow.h b/include/ship/window/gui/ConsoleWindow.h
+index 73cbc6df..b03fc0b6 100644
+--- a/include/ship/window/gui/ConsoleWindow.h
++++ b/include/ship/window/gui/ConsoleWindow.h
+@@ -86,6 +86,8 @@ class ConsoleWindow : public GuiWindow {
+      * @return Channel name (e.g. "Console" or "Logs").
+      */
+     std::string GetCurrentChannel();
++    const std::vector<std::string>& GetHistory() const { return mHistory; }
++    void DrawLogLines(const std::string& channel, int minimum, const std::string& filter) const;
+ 
+     /**
+      * @brief Removes all key-to-command bindings registered via the "bind" command.
+diff --git a/src/libultraship/window/gui/GfxDebuggerWindow.cpp b/src/libultraship/window/gui/GfxDebuggerWindow.cpp
+index 5f7da754..2bb02cbf 100644
+--- a/src/libultraship/window/gui/GfxDebuggerWindow.cpp
++++ b/src/libultraship/window/gui/GfxDebuggerWindow.cpp
+@@ -41,12 +41,12 @@ static const char* GetOpName(int8_t op) {
+ 
+ // static int s_dbgcnt = 0;
+ void GfxDebuggerWindow::DrawDisasNode(const F3DGfx* cmd, std::vector<const F3DGfx*>& gfxPath,
+-                                      float parentPosY = 0) const {
++                                      float parentPosY = 0, bool inlineOnly) const {
+     const F3DGfx* dlStart = cmd;
+     auto dbg =
+         std::dynamic_pointer_cast<Fast::Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow())->GetGfxDebugger();
+ 
+-    auto nodeWithText = [dbg, dlStart, parentPosY, this, &gfxPath](const F3DGfx* cmd, const std::string& text,
++    auto nodeWithText = [dbg, dlStart, parentPosY, this, &gfxPath, inlineOnly](const F3DGfx* cmd, const std::string& text,
+                                                                    const F3DGfx* sub = nullptr) mutable {
+         gfxPath.push_back(cmd);
+ 
+@@ -63,11 +63,11 @@ void GfxDebuggerWindow::DrawDisasNode(const F3DGfx* cmd, std::vector<const F3DGf
+         bool open = ImGui::TreeNodeEx((const void*)cmd, flags, "%p:%4d: %s", cmd,
+                                       (int)(((uintptr_t)cmd - (uintptr_t)dlStart) / sizeof(F3DGfx)), text.c_str());
+ 
+-        if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
++        if ((ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) || (inlineOnly && ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown,false))) {
+             dbg->SetBreakPoint(gfxPath);
+         }
+ 
+-        if (ImGui::BeginPopupContextItem(nullptr, ImGuiPopupFlags_MouseButtonRight)) {
++        if (!inlineOnly && ImGui::BeginPopupContextItem(nullptr, ImGuiPopupFlags_MouseButtonRight)) {
+             if (ImGui::Selectable("Copy text")) {
+                 SDL_SetClipboardText(text.c_str());
+             }
+@@ -87,7 +87,7 @@ void GfxDebuggerWindow::DrawDisasNode(const F3DGfx* cmd, std::vector<const F3DGf
+ 
+         if (open) {
+             if (sub) {
+-                DrawDisasNode(sub, gfxPath, curPosY);
++                DrawDisasNode(sub, gfxPath, curPosY,inlineOnly);
+             }
+             ImGui::TreePop();
+         }
+@@ -723,6 +723,51 @@ void GfxDebuggerWindow::DrawDisas() {
+     ImGui::EndChild();
+ }
+ 
++void GfxDebuggerWindow::DrawInspectorPanel(int section) {
++    auto window = std::dynamic_pointer_cast<Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow());
++    auto dbg = window->GetGfxDebugger();
++    auto interpreter = window->GetInterpreterWeak().lock();
++    if (!dbg->IsDebugging() || !dbg->GetDisplayList() || !interpreter)
++        return;
++    if (section == 0) {
++        std::vector<const F3DGfx*> path;
++        DrawDisasNode(dbg->GetDisplayList(), path, 0, true);
++    } else if (section == 1) {
++        for (auto& disp : g_exec_stack.disp_stack)
++            ImGui::TextWrapped("%s", fmt::format("{}:{}", disp.file, disp.line).c_str());
++        ImGui::TextUnformatted("Breakpoint");
++        for (auto* cmd : dbg->GetBreakPoint())
++            ImGui::Text("%p", (const void*)cmd);
++    } else if (section == 2) {
++        auto color = [](const char* name, RGBA c) { ImGui::Text("%s: %u, %u, %u, %u", name, c.r, c.g, c.b, c.a); };
++        color("Environment", interpreter->mRdp->env_color);
++        color("Primitive", interpreter->mRdp->prim_color);
++        color("Fog", interpreter->mRdp->fog_color);
++        color("Fill", interpreter->mRdp->fill_color);
++        color("Grayscale", interpreter->mRdp->grayscale_color);
++    } else {
++        auto gui = std::dynamic_pointer_cast<Fast3dGui>(window->GetGui());
++        if (!gui)
++            return;
++        static std::weak_ptr<Fast::Texture> last[3];
++        for (int i = 0; i < 3; ++i) {
++            const auto& meta = i == 2 ? interpreter->mRdp->texture_to_load.raw_tex_metadata
++                                      : interpreter->mRdp->loaded_texture[i].raw_tex_metadata;
++            ImGui::Text("%s: %u x %u", i == 2 ? "Next texture" : i ? "Tile 1" : "Tile 0", meta.width, meta.height);
++            if (!meta.resource)
++                continue;
++            auto name = fmt::format("GfxDebuggerMobileTile{}", i);
++            if (last[i].lock() != meta.resource || !gui->GetTextureByName(name)) {
++                gui->UnloadTexture(name);
++                gui->LoadGuiTexture(name, *meta.resource, "", ImVec4(1, 1, 1, 1));
++                last[i] = meta.resource;
++            }
++            ImGui::TextUnformatted(getTexType(meta.type));
++            ImGui::Image(gui->GetTextureByName(name), { 96, 96 });
++        }
++    }
++}
++
+ void GfxDebuggerWindow::DrawElement() {
+     auto dbg =
+         std::dynamic_pointer_cast<Fast::Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow())->GetGfxDebugger();
+diff --git a/src/ship/window/gui/ConsoleWindow.cpp b/src/ship/window/gui/ConsoleWindow.cpp
+index 6efba443..75962898 100644
+--- a/src/ship/window/gui/ConsoleWindow.cpp
++++ b/src/ship/window/gui/ConsoleWindow.cpp
+@@ -540,6 +540,14 @@ void ConsoleWindow::DrawElement() {
+     }
+ }
+ 
++void ConsoleWindow::DrawLogLines(const std::string& channel,int minimum,const std::string& filter) const {
++    auto it=mLog.find(channel);bool any=false;
++    if(it!=mLog.end())for(auto line=it->second.rbegin();line!=it->second.rend();++line){
++        if(line->Priority<minimum || (!filter.empty()&&line->Text.find(filter)==std::string::npos))continue;
++        ImGui::TextWrapped("%s",line->Text.c_str());any=true;}
++    if(!any)ImGui::TextDisabled("No matching output.");
++}
++
+ void ConsoleWindow::Dispatch(const std::string& line) {
+     mCmdHint = "None";
+     mHistoryIndex = -1;

@@ -139,49 +139,73 @@ bool Read(uint8_t port, float& pitch, float& yaw) {
     return true;
 }
 
-bool Draw(uint8_t port) {
-    const auto prefix = Prefix(port);
-    const auto enabledKey = prefix + ".Enabled";
-    bool enabled = CVarGetInteger(enabledKey.c_str(), 1) != 0;
-    if (ImGui::Checkbox("Enable Gyro", &enabled)) {
-        CVarSetInteger(enabledKey.c_str(), enabled);
-        Save();
+void SetEnabled(uint8_t port,bool enabled) {
+    CVarSetInteger((Prefix(port)+".Enabled").c_str(),enabled);
+    Save();
+}
+void Recalibrate(uint8_t port) {
+    const auto prefix=Prefix(port);
+    const int mode=CVarGetInteger((prefix+".Mode").c_str(),Automatic);
+    if(mode!=Device && mode!=Controller)return;
+    const auto sources=Sources(port);
+    const auto* selected=Resolve(port,prefix,sources);
+    float pitch=0,yaw=0;
+    if(!Sample(port,mode,selected,pitch,yaw))return;
+    auto key=Calibration(prefix,mode,selected);
+    CVarSetFloat((key+".Pitch").c_str(),pitch);
+    CVarSetFloat((key+".Yaw").c_str(),yaw);
+    Save();
+}
+Picker Options(uint8_t port) {
+    Picker p{};
+    const auto prefix=Prefix(port);
+    p.enabled=CVarGetInteger((prefix+".Enabled").c_str(),1)!=0;
+    const int mode=CVarGetInteger((prefix+".Mode").c_str(),Automatic);
+    const auto sources=Sources(port);
+    const auto* selected=Resolve(port,prefix,sources);
+    const bool builtin=BuiltIn(port)!=nullptr;
+    p.current=mode==Controller?(selected?selected->name:"Controller unavailable"):mode==Device?"Built-in gyro":SavedMappingLabel;
+    p.labels.push_back(SavedMappingLabel);
+    if(mode==Automatic)p.selected=0;
+    if(builtin){p.labels.emplace_back("Built-in gyro");if(mode==Device)p.selected=1;}
+    for(const auto& src:sources){
+        const bool duplicate=std::count_if(sources.begin(),sources.end(),[&](const Source& s){return s.key==src.key;})>1;
+        if(mode==Controller && selected==&src)p.selected=int(p.labels.size());
+        p.labels.push_back(duplicate?src.name+" #"+std::to_string(&src-sources.data()+1):src.name);
     }
-    if (!enabled) return true;
-
-    const auto modeKey = prefix + ".Mode";
-    int mode = CVarGetInteger(modeKey.c_str(), Automatic);
-    const auto sources = Sources(port);
-    const auto* selected = Resolve(port, prefix, sources);
-    const std::string label = mode == Controller ? (selected ? selected->name : "Controller unavailable") :
-                              mode == Device ? "Built-in gyro" : SavedMappingLabel;
-    if (ImGui::BeginCombo("Gyro Source", label.c_str())) {
-        if (ImGui::Selectable(SavedMappingLabel, mode == Automatic)) {
-            CVarSetInteger(modeKey.c_str(), Automatic);
-            Save();
+    p.calibrationAvailable=(mode==Device && builtin)||(mode==Controller && selected);
+    if(p.calibrationAvailable)p.calibrationKey=Calibration(prefix,mode,selected);
+    p.choose=[port,prefix,builtin,sources](int i){
+        int target=Automatic;
+        if(i==1 && builtin)target=Device;
+        else if(i!=0){
+            int j=i-1-int(builtin);
+            if(j<0 || j>=int(sources.size()))return;
+            auto live=Sources(port);
+            const auto& src=sources[j];
+            if(std::none_of(live.begin(),live.end(),[&](const Source& s){return s.instance==src.instance && s.key==src.key;}))return;
+            picked[port].store(src.instance);
+            CVarSetString((prefix+".Controller").c_str(),src.key.c_str());
+            CVarSetInteger((prefix+".Ambiguous").c_str(),std::count_if(live.begin(),live.end(),[&](const Source& s){return s.key==src.key;})>1);
+            target=Controller;
         }
-        if (BuiltIn(port) && ImGui::Selectable("Built-in gyro", mode == Device)) {
-            CVarSetInteger(modeKey.c_str(), Device);
-            Save();
-        }
-        for (const auto& source : sources) {
-            const bool ambiguous = std::count_if(sources.begin(), sources.end(), [&](const Source& other) {
-                return other.key == source.key;
-            }) > 1;
-            ImGui::PushID(source.instance);
-            const auto name = ambiguous ? source.name + " #" + std::to_string(&source - sources.data() + 1)
-                                        : source.name;
-            if (ImGui::Selectable(name.c_str(), mode == Controller && selected == &source)) {
-                picked[port].store(source.instance);
-                CVarSetString((prefix + ".Controller").c_str(), source.key.c_str());
-                CVarSetInteger((prefix + ".Ambiguous").c_str(), ambiguous);
-                CVarSetInteger(modeKey.c_str(), Controller);
-                Save();
-            }
-            ImGui::PopID();
-        }
+        CVarSetInteger((prefix+".Mode").c_str(),target);
+        Save();
+    };
+    return p;
+}
+bool Draw(uint8_t port) {
+    auto p=Options(port);
+    if(ImGui::Checkbox("Enable Gyro",&p.enabled))SetEnabled(port,p.enabled);
+    if(!p.enabled)return true;
+    if(ImGui::BeginCombo("Gyro Source",p.current.c_str())){
+        for(int i=0;i<int(p.labels.size());++i){ImGui::PushID(i);if(ImGui::Selectable(p.labels[i].c_str(),p.selected==i))p.choose(i);ImGui::PopID();}
         ImGui::EndCombo();
     }
+    const auto prefix=Prefix(port);
+    const int mode=CVarGetInteger((prefix+".Mode").c_str(),Automatic);
+    const auto sources=Sources(port);
+    const auto* selected=Resolve(port,prefix,sources);
     if (mode == Automatic) return false;
     float pitch = 0, yaw = 0;
     if (!Sample(port, mode, selected, pitch, yaw)) {

@@ -659,6 +659,29 @@ extern "C" JNIEXPORT jint JNICALL Java_com_twoshipfork_mm_DualScreen_frame(JNIEn
     return result;
 }
 
+#include "MobileSettingsFields.h"
+std::vector<MobileSettingField> MobileDualScreenFields(){
+    std::vector<MobileSettingField> out;
+    auto toggle=[&](const char* key,const char* name,const char* help,int fallback,bool master=false){
+        MobileSettingField f{name,help,"Display"};
+        f.selected=CVarGetInteger(key,fallback)!=0;f.toggle=true;
+        f.write=[key,master](int on){
+            CVarSetInteger(key,on!=0);
+            if(master)enabled=on!=0;
+            Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
+        };
+        out.push_back(std::move(f));
+    };
+    toggle("gSettings.DualScreen.Enabled","Enable Dual Screen","Show the dashboard on a connected secondary display.",0,true);
+    toggle("gSettings.DualScreen.ShowTopHud","Show HUD on top screen","Keep the HUD visible on the gameplay screen.",0);
+    toggle("gSettings.DualScreen.LiveMap","Show live map","Show the live map on the lower screen.",1);
+    toggle("gSettings.DualScreen.ControllerShortcut","Use L3 for lower screen","Press the left stick to navigate the lower screen.",0);
+    MobileSettingField nav{"Navigate Lower Screen","Use L/R for tabs, the D-pad to choose, A to assign, and B to return.","Controller"};
+    nav.disabled=!surface || !enabled;
+    if(nav.disabled)nav.help="Enable Dual Screen with a secondary display connected first.";
+    nav.run=[] {if(!surface || !enabled)return;if(auto menu=Ship::Context::GetRawInstance()->GetWindow()->GetGui()->GetMenu())menu->Hide();controller=focusRequested=true;};
+    out.push_back(std::move(nav));return out;
+}
 void DrawDualScreenOptions() {
     bool value = CVarGetInteger("gSettings.DualScreen.Enabled", 0);
     if (ImGui::Checkbox("Enable Dual Screen", &value)) {

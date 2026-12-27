@@ -347,7 +347,7 @@ void SplitSaveFileAction(uint32_t action, std::string listName) {
             for (auto& data : listArray) {
                 splitList.push_back(json_to_TimesplitObject(data));
             }
-            splitList[0].splitStatus = SPLIT_ACTIVE;
+            if (!splitList.empty()) splitList.front().splitStatus = SPLIT_ACTIVE;
         }
     }
 

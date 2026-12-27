@@ -1,5 +1,8 @@
 #include "BenInputEditorWindow.h"
 #include "MobileGyro.h"
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+#include "NoticeSkin.h"
+#endif
 #include <ship/Context.h>
 #include <libultraship/bridge/consolevariablebridge.h>
 #include <ship/controller/controldevice/controller/mapping/ControllerRumbleMapping.h>
@@ -1344,6 +1347,9 @@ void BenInputEditorWindow::DrawClearAllButton(uint8_t portIndex) {
         ImGui::OpenPopup("Clear All##clearAllPopup");
     }
     if (ImGui::BeginPopupModal("Clear All##clearAllPopup", NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+        NoticeSkin::backdrop(1.f);
+#endif
         ImGui::Text("This will clear all mappings for port %d.\n\nContinue?", portIndex + 1);
         if (ImGui::Button("Cancel")) {
             ImGui::CloseCurrentPopup();
@@ -1486,6 +1492,9 @@ void BenInputEditorWindow::DrawSetDefaultsButton(uint8_t portIndex) {
         ImGui::PopStyleColor();
         ImGui::PopStyleColor();
         if (ImGui::BeginPopupModal("Set Defaults for Keyboard", NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+        NoticeSkin::backdrop(1.f);
+#endif
             ImGui::Text("This will clear all existing mappings for\nKeyboard on port %d.\n\nContinue?", portIndex + 1);
             if (ImGui::Button("Cancel")) {
                 shouldClose = true;
@@ -1515,6 +1524,9 @@ void BenInputEditorWindow::DrawSetDefaultsButton(uint8_t portIndex) {
         ImGui::PopStyleColor();
         ImGui::PopStyleColor();
         if (ImGui::BeginPopupModal("Set Defaults for Gamepad (SDL)", NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+        NoticeSkin::backdrop(1.f);
+#endif
             ImGui::Text("This will clear all existing mappings for\nGamepad (SDL) on port %d.\n\nContinue?",
                         portIndex + 1);
             if (ImGui::Button("Cancel")) {

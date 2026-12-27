@@ -104,7 +104,13 @@ extern "C" void JNICALL Java_com_twoshipfork_mm_MainActivity_nativeHandleSelecte
 
 #endif
 
+#if defined(__IOS__) || defined(__TVOS__)
+bool TwoShipShowAppleError(const char* title, const char* message);
+#endif
 void Extractor::ShowErrorBox(const char* title, const char* text) {
+#if defined(__IOS__) || defined(__TVOS__)
+    if (TwoShipShowAppleError(title,text)) return;
+#endif
 #ifdef _WIN32
     MessageBoxA(nullptr, text, title, MB_OK | MB_ICONERROR);
 #else

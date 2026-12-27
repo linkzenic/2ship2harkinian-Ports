@@ -2,6 +2,12 @@
 #include "2s2h/GameInteractor/GameInteractor.h"
 #include "2s2h/BenGui/UIWidgets.hpp"
 #include <string>
+#include <ship/window/gui/ConsoleWindow.h>
+#include <ship/debug/Console.h>
+#include <libultraship/window/gui/GfxDebuggerWindow.h>
+#include <fast/Fast3dWindow.h>
+#include <fast/debug/GfxDebugger.h>
+#include "2s2h/BenGui/MobileRandoFields.h"
 
 static std::map<const char*, std::map<HOOK_ID, HookInfo>*> hookData;
 
@@ -87,6 +93,111 @@ void HookDebuggerWindow::DrawElement() {
             ImGui::TreePop();
         }
     }
+}
+
+std::vector<MobileSettingField> MobileHookFields() {
+    MobileRandoPage p;
+    p.section = "Game hooks";
+    static std::string filter;
+    auto& search = p.field("Filter hooks");
+    search.value = filter;
+    search.setText = [](const std::string& s) { filter = s; };
+    for (auto& [name, data] : hookData) {
+        if (!filter.empty() && !ImStristr(name, nullptr, filter.c_str(), nullptr))
+            continue;
+        auto& f = p.field(name);
+        f.value = std::to_string(data->size()) + " registered";
+        f.draw = [hooks = data] {
+            if (hooks->empty())
+                ImGui::TextDisabled("No registrations.");
+            for (const auto& [id, h] : *hooks) {
+                ImGui::Text("Hook %u   |   %llu calls", unsigned(id), (unsigned long long)h.calls);
+                const char* kind = h.registering.type == HOOK_TYPE_NORMAL ? "Normal"
+                                   : h.registering.type == HOOK_TYPE_ID   ? "ID"
+                                   : h.registering.type == HOOK_TYPE_PTR  ? "Pointer"
+                                                                          : "Filter";
+                ImGui::TextUnformatted(kind);
+                if (h.registering.valid)
+                    ImGui::TextWrapped("%s:%d:%d  %s", h.registering.file, h.registering.line, h.registering.column,
+                                       h.registering.function);
+                ImGui::Separator();
+            }
+        };
+    }
+    return std::move(p.rows);
+}
+
+std::vector<MobileSettingField> MobileConsoleFields() {
+    MobileRandoPage p;
+    p.section = "Console";
+    auto ctx = Ship::Context::GetRawInstance();
+    auto win = std::dynamic_pointer_cast<Ship::ConsoleWindow>(ctx->GetWindow()->GetGui()->GetGuiWindow("Console"));
+    if (!win) {
+        p.field("Console unavailable");
+        return p.rows;
+    }
+    static std::string draft, filter;
+    static int channel = 0, level = 0;
+    // Use Dispatch so history, built-in commands and output are shared with Classic.
+    auto& command = p.field("Command", "Enter a command, then choose Run command.");
+    command.value = draft;
+    command.setText = [](const std::string& value) { draft = value; };
+    p.action("Run command", "Run", [win] {
+         auto start = draft.find_first_not_of(" \t");
+         if (start != std::string::npos)
+             win->Dispatch(draft.substr(start));
+     }).disabled = draft.find_first_not_of(" \t") == std::string::npos;
+    auto& commands =
+        p.field("Available commands", "Select a command to prepare it. Nothing runs until you choose Run command.");
+    for (const auto& [name, entry] : ctx->GetConsole()->GetCommands())
+        commands.choices.push_back(name + "  —  " + entry.Description);
+    commands.write = [names = commands.choices](int i) { draft = names.at(i).substr(0, names.at(i).find("  —  ")); };
+    auto& history = p.field("History");
+    auto& h = win->GetHistory();
+    history.choices.assign(h.rbegin(), h.rend());
+    history.disabled = h.empty();
+    history.write = [win](int i) {
+        auto& h = win->GetHistory();
+        draft = h.at(h.size() - 1 - i);
+    };
+    p.section = "Output";
+    auto& c = p.field("Channel");
+    c.choices = { "Console", "Logs" };
+    c.selected = channel;
+    c.write = [](int i) { channel = i; };
+    auto& l = p.field("Minimum severity");
+    l.choices = { "Trace", "Debug", "Info", "Warning", "Error", "Critical", "Off" };
+    l.selected = level;
+    l.write = [](int i) { level = i; };
+    auto& find = p.field("Filter output");
+    find.value = filter;
+    find.setText = [](const std::string& v) { filter = v; };
+    p.field("Output").draw = [win] { win->DrawLogLines(channel ? "Logs" : "Console", level, filter); };
+    p.action("Clear channel", "Clear output", [win] { win->ClearLogs(channel ? "Logs" : "Console"); }, true);
+    return std::move(p.rows);
+}
+
+std::vector<MobileSettingField> MobileGraphicsFields() {
+    MobileRandoPage p;
+    p.section = "Frame capture";
+    auto win = std::dynamic_pointer_cast<Fast::Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow());
+    auto view = std::dynamic_pointer_cast<LUS::GfxDebuggerWindow>(win->GetGui()->GetGuiWindow("Gfx Debugger"));
+    auto dbg = win->GetGfxDebugger();
+    if (!dbg || !view) {
+        p.field("Debugger unavailable");
+        return p.rows;
+    }
+    if (!dbg->IsDebugging()) {
+        auto& f = p.action("Capture frame", "Pause and inspect", [dbg] { dbg->RequestDebugging(); });
+        f.help = "Pause rendering at the next display list to inspect its commands.";
+        f.disabled = dbg->IsDebuggingRequested();
+    } else {
+        p.action("Resume game", "Resume", [dbg] { dbg->ResumeGame(); });
+        const char* sections[] = { "Display list commands", "Call stack and breakpoint", "Renderer colors", "Texture" };
+        for (int i = 0; i < 4; ++i)
+            p.field(sections[i]).draw = [view, i] { view->DrawInspectorPanel(i); };
+    }
+    return std::move(p.rows);
 }
 
 void HookDebuggerWindow::InitElement() {

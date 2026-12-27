@@ -11,6 +11,7 @@
 #include "2s2h/ShipInit.hpp"
 
 #include <sstream>
+#include "2s2h/BenGui/MobileRandoFields.h"
 
 extern "C" {
 #include "overlays/actors/ovl_En_Sth/z_en_sth.h"
@@ -1661,6 +1662,8 @@ static void DrawHintsTab() {
                                                 "promotion for the Piece of Heart Check." } }));
     ImGui::EndChild();
 }
+
+#include "MobileRando.inc"
 
 void Rando::RegisterMenu() {
     mBenMenu->AddMenuEntry("Rando", "gSettings.Menu.RandoSidebarSection");

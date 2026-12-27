@@ -1,7 +1,200 @@
-#import <UIKit/UIKit.h>
+#import "TwoShipNotice.h"
 
 // Public Apple archives require a user's signature. Only advertise the release;
 // never pass unsigned IPAs to the OS installer or interrupt the current game.
+@interface TwoShipUpdateBanner : UIView
+@end
+@implementation TwoShipUpdateBanner
++ (Class)layerClass { return CAGradientLayer.class; }
+@end
+
+static void StyleNoticePanel(UIView* panel, CGFloat scale) {
+    CAGradientLayer* gradient = (CAGradientLayer*)panel.layer;
+    gradient.colors = @[(id)[UIColor colorWithRed:.125 green:.063 blue:.18 alpha:.98].CGColor,
+                        (id)[UIColor colorWithRed:.30 green:.133 blue:.43 alpha:.98].CGColor];
+    panel.layer.cornerRadius = 12 * scale;
+    panel.layer.borderWidth = scale;
+    panel.layer.borderColor = [UIColor colorWithWhite:1 alpha:.8].CGColor;
+    panel.layer.cornerCurve = kCACornerCurveContinuous;
+}
+
+@interface TwoShipPrompt : UIViewController
+@property(nonatomic,copy) NSString *bodyText, *primary, *secondary;
+@property(nonatomic,copy) void (^accept)(void);
+@property(nonatomic,copy) void (^cancel)(void);
+@end
+@implementation TwoShipPrompt
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:.55];
+    CGFloat scale = TARGET_OS_TV ? 2 : 1;
+    UIView* card = [TwoShipUpdateBanner new];
+    StyleNoticePanel(card, scale);
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:card];
+    UIStackView* stack = [UIStackView new];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 8 * scale;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:stack];
+    UILabel* title = [UILabel new];
+    title.text = self.title;
+    title.font = [UIFont boldSystemFontOfSize:19 * scale];
+    title.textColor = UIColor.whiteColor;
+    title.numberOfLines = 0;
+    [stack addArrangedSubview:title];
+    UITextView* body = [UITextView new];
+#if !TARGET_OS_TV
+    body.editable = NO;
+#endif
+    body.selectable = NO;
+    body.backgroundColor = UIColor.clearColor; body.textColor = UIColor.whiteColor;
+    body.font = [UIFont systemFontOfSize:16 * scale]; body.text = self.bodyText;
+    [stack addArrangedSubview:body];
+    UIStackView* actions = [UIStackView new];
+    actions.spacing = 12 * scale;
+    actions.distribution = UIStackViewDistributionFillEqually;
+    [stack addArrangedSubview:actions];
+    for (NSString* text in self.secondary ? @[self.primary,self.secondary] : @[self.primary]) {
+        BOOL first = actions.arrangedSubviews.count == 0;
+        UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+        [button setTitle:text forState:UIControlStateNormal];
+        button.tintColor = UIColor.whiteColor;
+        button.titleLabel.font = [UIFont boldSystemFontOfSize:16 * scale];
+        button.backgroundColor = [UIColor colorWithWhite:1 alpha:.14];
+        button.layer.cornerRadius = 8 * scale;
+        [button addTarget:self action:first ? @selector(choosePrimary) : @selector(chooseSecondary)
+         forControlEvents:UIControlEventPrimaryActionTriggered];
+        [actions addArrangedSubview:button];
+    }
+    UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
+    NSLayoutConstraint* w = [card.widthAnchor constraintEqualToConstant:420 * scale]; w.priority = 999;
+    CGFloat maxWidth = MIN(420 * scale, safe.layoutFrame.size.width * .90);
+    CGFloat inset = 16 * scale;
+    CGFloat bodyHeight = [body sizeThatFits:CGSizeMake(MAX(120,maxWidth-2*inset),CGFLOAT_MAX)].height;
+    NSLayoutConstraint* height = [body.heightAnchor constraintEqualToConstant:MAX(42*scale,bodyHeight)]; height.priority = 750;
+    [NSLayoutConstraint activateConstraints:@[w,height,
+        [card.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor multiplier:.90],
+        [card.heightAnchor constraintLessThanOrEqualToAnchor:safe.heightAnchor multiplier:.92],
+        [card.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],[card.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:inset],
+        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-inset],
+        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:inset],
+        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-inset],
+        [actions.heightAnchor constraintGreaterThanOrEqualToConstant:44*scale]]];
+    self.view.accessibilityViewIsModal = YES;
+}
+- (void)choosePrimary { [self dismissViewControllerAnimated:NO completion:self.accept]; }
+- (void)chooseSecondary { [self dismissViewControllerAnimated:NO completion:self.cancel]; }
+@end
+
+void TwoShipPresentNotice(UIViewController* presenter, NSString* title, NSString* message, NSString* primary,
+                          void (^accept)(void), NSString* secondary, void (^cancel)(void)) {
+    TwoShipPrompt* prompt = [TwoShipPrompt new];
+    prompt.title=title; prompt.bodyText=message; prompt.primary=primary; prompt.secondary=secondary;
+    prompt.accept=accept; prompt.cancel=cancel;
+    prompt.modalPresentationStyle=UIModalPresentationOverFullScreen;
+    [presenter presentViewController:prompt animated:NO completion:nil];
+}
+
+// SDL error calls are synchronous (some callers exit immediately afterwards).
+// Keep the original native fallback if UIKit is not ready to present.
+bool TwoShipShowAppleError(const char* title, const char* message) {
+    NSString* heading = [NSString stringWithUTF8String:title];
+    NSString* body = [NSString stringWithUTF8String:message];
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block BOOL shown = NO;
+    auto present = ^{
+        UIViewController* host = nil;
+        for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
+            for (UIWindow* w in ((UIWindowScene*)scene).windows) if (w.isKeyWindow) host=w.rootViewController;
+        }
+        if (!host || host.presentedViewController || !host.view.window) return;
+        shown = YES;
+        TwoShipPresentNotice(host, heading, body, @"OK", ^{ dispatch_semaphore_signal(done); }, nil, nil);
+    };
+    if (NSThread.isMainThread) {
+        present();
+        while (shown && dispatch_semaphore_wait(done, DISPATCH_TIME_NOW) != 0)
+            [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), present);
+        if (shown) dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    }
+    return shown;
+}
+
+namespace {
+// Only the main queue touches this state, including late network completions.
+bool noticeEnded = false;
+bool menuVisible = false;
+__weak UIView* activeBanner = nil;
+
+void ShowUpdate(NSString* version) {
+    if (noticeEnded) return;
+    UIWindow* window = nil;
+    for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+        if (scene.activationState != UISceneActivationStateForegroundActive ||
+            ![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow* candidate in ((UIWindowScene*)scene).windows) {
+            if (candidate.isKeyWindow) { window = candidate; break; }
+        }
+        if (window) break;
+    }
+    if (!window) return;
+
+    // A passive, temporary overlay: no key window change, focus capture, or system notifications.
+    UIView* panel = [TwoShipUpdateBanner new];
+    panel.userInteractionEnabled = NO;
+    panel.translatesAutoresizingMaskIntoConstraints = NO;
+    CGFloat scale = TARGET_OS_TV ? 2.0 : 1.0;
+    StyleNoticePanel(panel, scale);
+
+    // A quiet status line, not a download action. Let the release wrap on narrow screens.
+    UIFont* regular = [UIFont systemFontOfSize:15 * scale weight:UIFontWeightRegular];
+    UIFont* bold = [UIFont systemFontOfSize:15 * scale weight:UIFontWeightSemibold];
+    UIColor* muted = [UIColor colorWithRed:.93 green:.90 blue:.98 alpha:1];
+    NSMutableAttributedString* message = [[NSMutableAttributedString alloc]
+        initWithString:@"Update available\n"
+        attributes:@{ NSFontAttributeName: regular, NSForegroundColorAttributeName: muted }];
+    [message appendAttributedString:[[NSAttributedString alloc]
+        initWithString:[NSString stringWithFormat:@"%@ on GitHub", version]
+        attributes:@{ NSFontAttributeName: bold, NSForegroundColorAttributeName:
+            UIColor.whiteColor }]];
+    UILabel* label = [UILabel new];
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    label.numberOfLines = 0;
+    label.attributedText = message;
+    label.textAlignment = NSTextAlignmentRight;
+    [panel addSubview:label];
+    [window addSubview:panel];
+    activeBanner = panel;
+    panel.hidden = menuVisible;
+    UILayoutGuide* safe = window.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:16 * scale],
+        [panel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20 * scale],
+        [panel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor multiplier:0.90],
+        [label.topAnchor constraintEqualToAnchor:panel.topAnchor constant:10 * scale],
+        [label.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-10 * scale],
+        [label.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:16 * scale],
+        [label.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16 * scale],
+    ]];
+    panel.alpha = 0;
+    [UIView animateWithDuration:0.22 animations:^{ panel.alpha = 1; }];
+}
+} // namespace
+
+
+void TwoShipUpdateNoticeState(bool menu, bool end) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        menuVisible = menu;
+        noticeEnded |= end;
+        if (noticeEnded) { [activeBanner removeFromSuperview]; activeBanner = nil; }
+        else activeBanner.hidden = menu;
+    });
+}
 namespace {
 NSString* const repository = @"linkzenic/2ship2harkinian-Ports";
 
@@ -28,75 +221,6 @@ bool HasUpdate(NSDictionary* release, NSString* installed) {
     return false;
 }
 
-void ShowVersion(NSString* tag, int attempts) {
-    UIWindow* window = nil;
-    for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
-        if (![scene isKindOfClass:UIWindowScene.class] ||
-            scene.activationState != UISceneActivationStateForegroundActive) continue;
-        for (UIWindow* candidate in ((UIWindowScene*)scene).windows) {
-            if (candidate.isKeyWindow) window = candidate;
-        }
-    }
-    if (!window || window.rootViewController.presentedViewController) {
-        if (attempts > 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            ShowVersion(tag, attempts - 1);
-        });
-        return;
-    }
-    UIView* strip = [UIView new];
-    strip.backgroundColor = [UIColor colorWithWhite:0.07 alpha:0.93];
-    strip.layer.cornerRadius = 7;
-    strip.translatesAutoresizingMaskIntoConstraints = NO;
-    UILabel* status = [UILabel new];
-    status.text = @"Update available!";
-    status.textColor = [UIColor colorWithRed:0.651 green:0.627 blue:0.608 alpha:1];
-    UIColor* ready = [UIColor colorWithRed:0.847 green:0.976 blue:0.6 alpha:1];
-    CGFloat size = TARGET_OS_TV ? 32 : 16;
-    status.font = [UIFont systemFontOfSize:size];
-#if TARGET_OS_TV
-    // Apple TV has no Safari. Keep remote focus on the game.
-    strip.userInteractionEnabled = NO;
-    UILabel* action = [UILabel new];
-    action.text = [NSString stringWithFormat:@"%@   ·   GitHub / %@ / Releases", tag, repository];
-    action.font = [UIFont boldSystemFontOfSize:size];
-    action.textColor = ready;
-#else
-    UIButton* action = [UIButton buttonWithType:UIButtonTypeSystem];
-    [action setTitle:[NSString stringWithFormat:@"VIEW %@  →", tag] forState:UIControlStateNormal];
-    [action setTitleColor:ready forState:UIControlStateNormal];
-    [action setTitleColor:[UIColor colorWithRed:1 green:0.902 blue:0.522 alpha:1] forState:UIControlStateHighlighted];
-    action.titleLabel.font = [UIFont boldSystemFontOfSize:size];
-    [action.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
-    NSURL* url = [NSURL URLWithString:[NSString stringWithFormat:@"https://github.com/%@/releases/tag/%@", repository, tag]];
-    __weak UIView* weakStrip = strip;
-    [action addAction:[UIAction actionWithHandler:^(__kindof UIAction* sender) {
-        [weakStrip removeFromSuperview];
-        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
-    }] forControlEvents:UIControlEventPrimaryActionTriggered];
-#endif
-    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[status, action]];
-    row.translatesAutoresizingMaskIntoConstraints = NO;
-    row.alignment = UIStackViewAlignmentCenter;
-    row.spacing = size;
-    if (window.safeAreaLayoutGuide.layoutFrame.size.width < 470) {
-        row.axis = UILayoutConstraintAxisVertical;
-        row.spacing = 0;
-    }
-    [window addSubview:strip];
-    [strip addSubview:row];
-    [NSLayoutConstraint activateConstraints:@[
-        [strip.trailingAnchor constraintEqualToAnchor:window.safeAreaLayoutGuide.trailingAnchor constant:-size],
-        [strip.bottomAnchor constraintEqualToAnchor:window.safeAreaLayoutGuide.bottomAnchor constant:-size],
-        [row.leadingAnchor constraintEqualToAnchor:strip.leadingAnchor constant:size],
-        [row.trailingAnchor constraintEqualToAnchor:strip.trailingAnchor constant:-size],
-        [row.topAnchor constraintEqualToAnchor:strip.topAnchor constant:size/3],
-        [row.bottomAnchor constraintEqualToAnchor:strip.bottomAnchor constant:-size/3]
-    ]];
-    strip.alpha = 0;
-    [UIView animateWithDuration:0.25 animations:^{ strip.alpha = 1; }];
-    [UIView animateWithDuration:0.4 delay:16 options:UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ strip.alpha = 0; } completion:^(BOOL finished) { [strip removeFromSuperview]; }];
-}
 } // namespace
 
 // The public release tag, not the local signing build number.
@@ -126,7 +250,7 @@ void TwoShipCheckForUpdate() {
                     ((NSHTTPURLResponse*)response).statusCode != 200) return;
                 NSDictionary* release = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
                 if (HasUpdate(release, installed)) {
-                    dispatch_async(dispatch_get_main_queue(), ^{ ShowVersion(release[@"tag_name"], 10); });
+                    dispatch_async(dispatch_get_main_queue(), ^{ ShowUpdate(release[@"tag_name"]); });
                 }
             }] resume];
     });

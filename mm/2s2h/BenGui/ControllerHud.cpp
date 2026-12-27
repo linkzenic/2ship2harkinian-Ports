@@ -1,4 +1,4 @@
-#ifdef __TVOS__
+#if defined(__TVOS__) || defined(__ANDROID__) || defined(__IOS__)
 #include "ios/TwoShipTVSettings.h"
 #endif
 #include "HudEditor.h"
@@ -787,7 +787,7 @@ static void ApplyControllerHudStyle(int style) {
     }
 }
 
-#ifdef __TVOS__
+#if defined(__TVOS__) || defined(__ANDROID__) || defined(__IOS__)
 std::vector<TVSettings::Option> TVSettings::ControllerHudOptions() {
     const int style = std::clamp(CVarGetInteger("gHudEditor.Controller.Style", 0), 0, 2);
     std::vector<Option> result;

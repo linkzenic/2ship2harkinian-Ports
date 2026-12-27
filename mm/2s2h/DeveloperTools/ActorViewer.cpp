@@ -1,10 +1,12 @@
 #include "ActorViewer.h"
+#include "2s2h/BenGui/MobileSettingsFields.h"
 #include "2s2h/BenGui/UIWidgets.hpp"
 #include "2s2h/GameInteractor/GameInteractor.h"
 #include "2s2h/NameTag/NameTag.h"
 #include "2s2h/ObjectExtension/ActorListIndex.h"
 #include <spdlog/fmt/fmt.h>
 #include <string>
+#include "2s2h/BenGui/MobileRandoFields.h"
 #include <vector>
 #include <unordered_map>
 #include "2s2h/ShipUtils.h"
@@ -146,6 +148,177 @@ void ActorViewerWindow::UpdateElement() {
     lastVisibleState = mIsVisible;
 }
 
+static void RefreshActorViewerTags(bool toggled, bool optionChange) {
+    bool tagsEnabled = CVarGetInteger(CVAR_ACTOR_NAME_TAGS("Enabled"), 0);
+    bool noOptionsEnabled = !CVarGetInteger(CVAR_ACTOR_NAME_TAGS("DisplayID"), 0) &&
+                            !CVarGetInteger(CVAR_ACTOR_NAME_TAGS("DisplayDescription"), 0) &&
+                            !CVarGetInteger(CVAR_ACTOR_NAME_TAGS("DisplayCategory"), 0) &&
+                            !CVarGetInteger(CVAR_ACTOR_NAME_TAGS("DisplayParams"), 0) &&
+                            !CVarGetInteger(CVAR_ACTOR_NAME_TAGS("DisplayActorListIndex"), 0);
+
+    // Save the user an extra click and prevent adding "empty" tags by enabling,
+    // disabling, or setting an option based on what changed
+    if (tagsEnabled && noOptionsEnabled) {
+        if (toggled) {
+            CVarSetInteger(CVAR_ACTOR_NAME_TAGS("DisplayID"), 1);
+        } else {
+            CVarSetInteger(CVAR_ACTOR_NAME_TAGS("Enabled"), 0);
+        }
+    } else if (optionChange && !tagsEnabled && !noOptionsEnabled) {
+        CVarSetInteger(CVAR_ACTOR_NAME_TAGS("Enabled"), 1);
+    }
+
+    ActorViewer_RegisterNameTagHooks();
+    NameTag_RemoveAllByTag(DEBUG_ACTOR_NAMETAG_TAG);
+    ActorViewer_AddTagForAllActors();
+}
+
+std::vector<MobileSettingField> MobileActorFields(const std::string& group) {
+    MobileRandoPage p;
+    p.section = "Actors";
+    if (!gPlayState) {
+        p.field("Load a save", "Scene actors are available in gameplay.");
+        return p.rows;
+    }
+    if (lastSceneId != gPlayState->sceneId) {
+        ResetVariables();
+        lastSceneId = gPlayState->sceneId;
+    }
+    if (group.empty()) {
+        p.go("Inspect scene actors", "actors");
+        p.go("Spawn an actor", "spawn");
+        p.go("Name tags", "tags");
+        return p.rows;
+    }
+    if (group == "tags") {
+        auto tag = [&](const char* label, const char* key, bool master = false) {
+            auto& f = p.toggle(label, key);
+            auto write = f.write;
+            f.write = [write, master](int v) {
+                write(v);
+                RefreshActorViewerTags(master, !master);
+            };
+        };
+        tag("Show actor name tags", CVAR_ACTOR_NAME_TAGS("Enabled"), true);
+        tag("ID", CVAR_ACTOR_NAME_TAGS("DisplayID"));
+        tag("Description", CVAR_ACTOR_NAME_TAGS("DisplayDescription"));
+        tag("Category", CVAR_ACTOR_NAME_TAGS("DisplayCategory"));
+        tag("Parameters", CVAR_ACTOR_NAME_TAGS("DisplayParams"));
+        tag("List index", CVAR_ACTOR_NAME_TAGS("DisplayActorListIndex"));
+        tag("Respect depth", CVAR_ACTOR_NAME_TAGS("WithZBuffer"));
+        return p.rows;
+    }
+    auto numeric = [&](std::string label, auto* address, double lo, double hi) {
+        auto& f = p.field(label);
+        f.value = fmt::format("{}", *address);
+        f.number = *address;
+        f.minimum = lo;
+        f.maximum = hi;
+        f.setNumber = [address](double v) { *address = static_cast<std::remove_reference_t<decltype(*address)>>(v); };
+    };
+    auto transform = [&](Vec3f& pos, Vec3s& rot) {
+        numeric("Position X", &pos.x, -32768, 32767);
+        numeric("Position Y", &pos.y, -32768, 32767);
+        numeric("Position Z", &pos.z, -32768, 32767);
+        numeric("Rotation X", &rot.x, -32768, 32767);
+        numeric("Rotation Y", &rot.y, -32768, 32767);
+        numeric("Rotation Z", &rot.z, -32768, 32767);
+    };
+    auto list = GetCurrentSceneActors();
+    if (selectedActor && std::find(list.begin(), list.end(), selectedActor) == list.end())
+        ResetVariables();
+    auto* player = GET_PLAYER(gPlayState);
+    if (group == "spawn") {
+        p.section = "Spawn parameters";
+        numeric("Actor ID", &newActor.id, 0, ACTOR_ID_MAX - 1);
+        numeric("Parameters", &newActor.params, 0, 65535);
+        transform(newActor.pos, newActor.rot);
+        p.toggle("Disable object dependency", "gDeveloperTools.DisableObjectDependency");
+        p.action("Use Link's position", "Copy from Link", [player] {
+             newActor.pos = player->actor.world.pos;
+             newActor.rot = player->actor.world.rot;
+         }).disabled = !player;
+        p.action(
+            "Spawn actor", "Spawn",
+            [] {
+                Actor_Spawn(&gPlayState->actorCtx, gPlayState, newActor.id, newActor.pos.x, newActor.pos.y,
+                            newActor.pos.z, newActor.rot.x, newActor.rot.y, newActor.rot.z, newActor.params);
+            },
+            true);
+        p.action(
+             "Spawn as child", "Spawn child",
+             [] {
+                 Actor_SpawnAsChild(&gPlayState->actorCtx, selectedActor, gPlayState, newActor.id, newActor.pos.x,
+                                    newActor.pos.y, newActor.pos.z, newActor.rot.x, newActor.rot.y, newActor.rot.z,
+                                    newActor.params);
+             },
+             true)
+            .disabled = !selectedActor || selectedActor->child;
+        p.action("Reset spawn parameters", "Reset", [] { newActor = {}; }, true);
+        return p.rows;
+    }
+    auto& pick = p.field("Scene actor");
+    for (auto actor : list) {
+        if (actor == selectedActor)
+            pick.selected = pick.choices.size();
+        pick.choices.push_back(GetActorCategoryName(actor->category) + ": " + GetActorDescription(actor->id));
+    }
+    pick.write = [list](int i) { SetSelectedActor(list.at(i)); };
+    p.action("Targeted actor", "Select target", [player] { SetSelectedActor(player->focusActor); }).disabled =
+        !player || !player->focusActor;
+    p.action("Held actor", "Select held actor", [player] { SetSelectedActor(player->heldActor); }).disabled =
+        !player || !player->heldActor;
+    if (auto* a = selectedActor) {
+        p.section = GetActorDescription(a->id);
+        p.field("Actor details").value = fmt::format("ID {} · Params {}", a->id, a->params);
+        auto& draw = p.field("Draw actor");
+        draw.toggle = true;
+        draw.selected = !preventActorDrawHookId;
+        draw.write = [a](int v) {
+            if (v) {
+                GameInteractor::Instance->UnregisterGameHookForPtr<GameInteractor::ShouldActorDraw>(
+                    preventActorDrawHookId);
+                preventActorDrawHookId = 0;
+            } else
+                preventActorDrawHookId =
+                    GameInteractor::Instance->RegisterGameHookForPtr<GameInteractor::ShouldActorDraw>(
+                        (uintptr_t)a, [](Actor*, bool* r) { *r = false; });
+        };
+        auto& update = p.field("Update actor");
+        update.toggle = true;
+        update.selected = !preventActorUpdateHookId;
+        update.write = [a](int v) {
+            if (v) {
+                GameInteractor::Instance->UnregisterGameHookForPtr<GameInteractor::ShouldActorUpdate>(
+                    preventActorUpdateHookId);
+                preventActorUpdateHookId = 0;
+            } else
+                preventActorUpdateHookId =
+                    GameInteractor::Instance->RegisterGameHookForPtr<GameInteractor::ShouldActorUpdate>(
+                        (uintptr_t)a, [](Actor*, bool* r) { *r = false; });
+        };
+        transform(a->world.pos, a->world.rot);
+        if (a->category == ACTORCAT_ENEMY || a->category == ACTORCAT_BOSS)
+            numeric("Health", &a->colChkInfo.health, 0, 255);
+        auto flags = [&](const char* label, auto* value) {
+            auto& f = p.field(label, "Select a bit to toggle it.");
+            f.value = fmt::format("0x{:X}", *value);
+            for (unsigned bit = 0; bit < sizeof(*value) * 8; bit++)
+                f.choices.emplace_back(
+                    fmt::format("Bit {}: {}", bit, ((*value) & (uint32_t(1) << bit)) ? "On" : "Off"));
+            f.write = [value](int bit) { *value ^= uint32_t(1) << bit; };
+        };
+        flags("Flags", &a->flags);
+        flags("Background flags", &a->bgCheckFlags);
+        p.action(
+             "Go to actor", "Move Link",
+             [player, a] { player->actor.world.pos = player->actor.home.pos = a->world.pos; }, true)
+            .disabled = !player;
+        p.action("Kill actor", "Kill", [a] { Actor_Kill(a); }, true).disabled = a->id == ACTOR_PLAYER;
+    }
+    return p.rows;
+}
+
 void ActorViewerWindow::DrawElement() {
     if (gPlayState != nullptr) {
         if (lastSceneId != gPlayState->sceneId) {
@@ -182,28 +355,7 @@ void ActorViewerWindow::DrawElement() {
                 { { .tooltip = "Allow name tags to be obstructed when behind geometry and actors" } });
 
             if (toggled || optionChange) {
-                bool tagsEnabled = CVarGetInteger(CVAR_ACTOR_NAME_TAGS("Enabled"), 0);
-                bool noOptionsEnabled = !CVarGetInteger(CVAR_ACTOR_NAME_TAGS("DisplayID"), 0) &&
-                                        !CVarGetInteger(CVAR_ACTOR_NAME_TAGS("DisplayDescription"), 0) &&
-                                        !CVarGetInteger(CVAR_ACTOR_NAME_TAGS("DisplayCategory"), 0) &&
-                                        !CVarGetInteger(CVAR_ACTOR_NAME_TAGS("DisplayParams"), 0) &&
-                                        !CVarGetInteger(CVAR_ACTOR_NAME_TAGS("DisplayActorListIndex"), 0);
-
-                // Save the user an extra click and prevent adding "empty" tags by enabling,
-                // disabling, or setting an option based on what changed
-                if (tagsEnabled && noOptionsEnabled) {
-                    if (toggled) {
-                        CVarSetInteger(CVAR_ACTOR_NAME_TAGS("DisplayID"), 1);
-                    } else {
-                        CVarSetInteger(CVAR_ACTOR_NAME_TAGS("Enabled"), 0);
-                    }
-                } else if (optionChange && !tagsEnabled && !noOptionsEnabled) {
-                    CVarSetInteger(CVAR_ACTOR_NAME_TAGS("Enabled"), 1);
-                }
-
-                ActorViewer_RegisterNameTagHooks();
-                NameTag_RemoveAllByTag(DEBUG_ACTOR_NAMETAG_TAG);
-                ActorViewer_AddTagForAllActors();
+                RefreshActorViewerTags(toggled,optionChange);
             }
         }
         ImGui::EndChild();

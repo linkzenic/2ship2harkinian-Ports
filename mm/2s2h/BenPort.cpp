@@ -57,6 +57,9 @@ CrowdControl* CrowdControl::Instance;
 #include <BenGui/BenGui.hpp>
 #include <BenGui/BenMenu.h>
 #include "BenGui/HudEditor.h"
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+#include "BenGui/NoticeSkin.h"
+#endif
 
 #include "2s2h/GameInteractor/GameInteractor.h"
 #include "2s2h/Enhancements/Enhancements.h"
@@ -215,7 +218,7 @@ static void UpdateIOSTouchMenu() {
     if (menu != nullptr && TwoShipIOS_ConsumeMenuToggleRequest()) {
         menu->ToggleVisibility();
     }
-    TwoShipIOS_SetTouchControlsMenuVisible(gui->GetMenuOrMenubarVisible());
+    TwoShipIOS_SetTouchControlsMenuVisible(menu && menu->IsVisible() && CVarGetInteger("gSettings.Menu.MobileStyle",0)==0 ? 2 : int(gui->GetMenuOrMenubarVisible()));
 }
 #endif
 
@@ -270,7 +273,7 @@ OTRGlobals::OTRGlobals() {
         std::make_shared<Fast::Fast3dWindow>(std::vector<std::shared_ptr<Ship::GuiWindow>>({ benInputEditorWindow }));
     context->InitWindow(benFast3dWindow);
 #if defined(__IOS__) || defined(__TVOS__)
-    TwoShipCheckForUpdate();
+    if (CVarGetInteger("gSettings.CheckForUpdates", 1)) TwoShipCheckForUpdate();
 #endif
 #if defined(__IOS__) && !defined(__TVOS__)
     // SDL initializes its iOS input backend with the window. Attach the virtual
@@ -803,6 +806,9 @@ void OTRGlobals::RunExtract(int argc, char* argv[]) {
                                            ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize |
                                                ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
                                                ImGuiWindowFlags_NoSavedSettings)) {
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+                    NoticeSkin::backdrop(1.f);
+#endif
                     float progress = (totalExtract > 0.0f ? (float)extractCount / (float)totalExtract : 0) * 100.0f;
                     auto filename = std::filesystem::path(file).filename().string();
                     ImGui::Text("Extracting %s...%s", filename.c_str(),
@@ -959,8 +965,7 @@ void OTRGlobals::Initialize() {
 #elif defined(__WIIU__)
             Ship::WiiU::ThrowInvalidOTR();
 #else
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Invalid O2R File",
-                                     "Attempted to load an invalid O2R file. Try regenerating.", nullptr);
+            Extractor::ShowErrorBox("Invalid O2R File", "Attempted to load an invalid O2R file. Try regenerating.");
             SPDLOG_ERROR("Invalid O2R File!");
 #endif
             exit(1);

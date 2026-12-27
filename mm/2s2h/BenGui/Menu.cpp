@@ -1,4 +1,24 @@
 #include "Menu.h"
+#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+#define TWO_SHIP_MOBILE_MENU 1
+#include "MobileSettingsFields.h"
+#include "2s2h/DeveloperTools/MessageViewer.h"
+#include "2s2h/PresetManager/PresetManager.h"
+#ifdef __IOS__
+#include "ios/TwoShipICloudSync.h"
+#include "ios/TwoShipCloudDrive.h"
+#endif
+#include "MobileGyro.h"
+#include "CosmeticEditor.h"
+#include "2s2h/ShipInit.hpp"
+#include "ios/TwoShipTVSettings.h"
+#include "HudEditor.h"
+#include "2s2h/DeveloperTools/TVSaveEditor.h"
+#include "2s2h/Enhancements/ModMenu/ModMenu.h"
+#include <libultraship/controller/controldevice/controller/Controller.h>
+#include <ship/controller/controldeck/ControlDeck.h>
+#include <SDL.h>
+#endif
 #ifdef __TVOS__
 #include "ios/TwoShipTVSettings.h"
 #include "HudEditor.h"
@@ -30,6 +50,11 @@ const char* TwoShipTVReleaseTag();
 #include "variables.h"
 #include <algorithm>
 #include <tuple>
+#if defined(__ANDROID__)
+#include <jni.h>
+#elif defined(__IOS__) || defined(__TVOS__)
+void TwoShipUpdateNoticeState(bool menu, bool ended);
+#endif
 #include <ship/config/Config.h>
 
 #include <fast/Fast3dWindow.h>
@@ -38,6 +63,10 @@ extern "C" {
 #include "z64.h"
 #include "functions.h"
 extern PlayState* gPlayState;
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+#include "src/overlays/gamestates/ovl_file_choose/z_file_select.h"
+extern FileSelectState* gFileSelectState;
+#endif
 }
 std::vector<ImVec2> windowTypeSizes = { {} };
 
@@ -165,6 +194,23 @@ void Menu::InitElement() {
 }
 
 void Menu::UpdateElement() {
+#ifdef TWO_SHIP_MOBILE_MENU
+    constexpr int menuBlock=0x32534d4e;
+    static bool mobileNavOwned=false;
+    const bool modern=IsVisible() && CVarGetInteger("gSettings.Menu.MobileStyle",0)==0;
+    if(ImGui::GetCurrentContext() && (modern || mobileNavOwned)){
+        auto& flags=ImGui::GetIO().ConfigFlags;
+        if(modern || (CVarGetInteger(CVAR_IMGUI_CONTROLLER_NAV,0) &&
+            Ship::Context::GetRawInstance()->GetWindow()->GetGui()->GetMenuOrMenubarVisible()))
+            flags |= ImGuiConfigFlags_NavEnableGamepad;
+        else flags &= ~ImGuiConfigFlags_NavEnableGamepad;
+        mobileNavOwned=modern;
+    }
+    if (auto deck=Ship::Context::GetRawInstance()->GetControlDeck()) {
+        if (IsVisible() && CVarGetInteger("gSettings.Menu.MobileStyle",0)==0) deck->BlockGameInput(menuBlock);
+        else deck->UnblockGameInput(menuBlock);
+    }
+#endif
     menuThemeIndex = static_cast<UIWidgets::Colors>(CVarGetInteger("gSettings.Menu.Theme", defaultThemeIndex));
 }
 
@@ -599,6 +645,32 @@ void Menu::MenuDrawItem(WidgetInfo& widget, uint32_t width, UIWidgets::Colors me
 }
 
 void Menu::Draw() {
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+    // The title demo is also a PlayState. Only actual gameplay or file select ends the offer.
+    static bool launchEnded = false;
+    static int previousNoticeState = -1;
+    launchEnded |= gFileSelectState != nullptr || (gPlayState && gSaveContext.gameMode == GAMEMODE_NORMAL);
+    const int noticeState = launchEnded ? 2 : int(IsVisible());
+    if (noticeState != previousNoticeState) {
+#ifdef __ANDROID__
+        auto* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+        auto activity = static_cast<jobject>(SDL_AndroidGetActivity());
+        if (env && activity) {
+            auto type = env->GetObjectClass(activity);
+            auto method = env->GetMethodID(type, "updateLaunchNotice", "(ZZZ)V");
+            if (method) env->CallVoidMethod(activity, method, (jboolean)IsVisible(), (jboolean)launchEnded,
+                                            (jboolean)(previousNoticeState < 0 && CVarGetInteger("gSettings.CheckForUpdates", 1)));
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            env->DeleteLocalRef(type);
+            env->DeleteLocalRef(activity);
+            previousNoticeState = noticeState;
+        }
+#else
+        TwoShipUpdateNoticeState(IsVisible(), launchEnded);
+        previousNoticeState = noticeState;
+#endif
+    }
+#endif
 #ifdef __TVOS__
     // Allow a local launch to preview the TV menu without a paired controller.
     static bool previewRequested = std::getenv("TWO_SHIP_TVOS_MENU_PREVIEW") != nullptr;
@@ -619,6 +691,9 @@ void Menu::Draw() {
 #ifdef __TVOS__
 #include "TVSettings.inc"
 #endif
+#ifdef TWO_SHIP_MOBILE_MENU
+#include "MobileMenu.inc"
+#endif
 static bool freshOpen = true;
 void Menu::DrawElement() {
     if (OTRGlobals::Instance->fontStandardLargest == nullptr) {
@@ -632,6 +707,9 @@ void Menu::DrawElement() {
     }
     auto menuThemeIndex = static_cast<UIWidgets::Colors>(CVarGetInteger("gSettings.Menu.Theme", defaultThemeIndex));
 
+#ifdef TWO_SHIP_MOBILE_MENU
+    if (CVarGetInteger("gSettings.Menu.MobileStyle",0)==0) { DrawMobileSettings(); return; }
+#endif
     windowHeight = ImGui::GetMainViewport()->WorkSize.y;
     windowWidth = ImGui::GetMainViewport()->WorkSize.x;
     auto windowFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;

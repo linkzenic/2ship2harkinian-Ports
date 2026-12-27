@@ -6,6 +6,7 @@
 
 #include <message_data_static.h>
 #include <sstream>
+#include "2s2h/BenGui/MobileRandoFields.h"
 
 extern "C" {
 #include "functions.h"
@@ -135,6 +136,44 @@ void MessageViewerWindow::DrawElement() {
     PopStyleButton();
 }
 
+std::vector<MobileSettingField> MessageViewerWindow::MobileFields() {
+    MobileRandoPage p;
+    p.section = "Game messages";
+    auto& base = p.field("Number format");
+    base.choices = { "Hexadecimal", "Decimal" };
+    base.selected = mTextIdBase;
+    base.write = [this](int i) {
+        mTextIdBase = i;
+        mTextIdBuf[0] = 0;
+    };
+    auto& id = p.field("Message ID");
+    id.value = mTextIdBuf;
+    id.setText = [this](const std::string& s) { snprintf(mTextIdBuf, MAX_STRING_SIZE, "%s", s.c_str()); };
+    uint16_t value = 0;
+    bool valid = ParseTextIdFromBuffer(value) && ValidateTextIdExists(value);
+    p.action("Display game message", "Display", [this, value] {
+         mTextId = value;
+         DisplayExistingMessage();
+     }).disabled = !valid;
+    p.action("Load into editor", "Load", [this, value] {
+         mTextId = value;
+         LoadMessageToEditor();
+     }).disabled = !valid;
+    p.section = "Custom message";
+    auto& edit = p.field("Message text", "Supports color codes and escaped bytes.");
+    edit.draw = [this] {
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextMultiline("##message", mCustomMessageBuf, MAX_STRING_SIZE,
+                                  ImVec2(-1, ImGui::GetTextLineHeight() * 5));
+    };
+    p.action("Preview custom message", "Display", [this] {
+         mCustomMessageString = mCustomMessageBuf;
+         std::erase(mCustomMessageString, '\n');
+         DisplayCustomMessage();
+     }).disabled = !gPlayState || !mCustomMessageBuf[0];
+    return std::move(p.rows);
+}
+
 void MessageViewerWindow::UpdateElement() {
     if (mDisplayExistingMessageClicked) {
         if (ParseTextIdFromBuffer(mTextId)) {
@@ -221,21 +260,12 @@ void MessageViewerWindow::LoadMessageToEditor() {
 }
 
 bool MessageViewerWindow::ParseTextIdFromBuffer(uint16_t& outTextId) {
-    if (strlen(mTextIdBuf) == 0) {
+    const std::string_view text(mTextIdBuf);
+    if(text.empty() || text.find_first_not_of(mTextIdBase==DECIMAL?"0123456789":"0123456789abcdefABCDEF")!=std::string_view::npos)
         return false;
-    }
-    try {
-        switch (mTextIdBase) {
-            case DECIMAL:
-                outTextId = std::stoi(std::string(mTextIdBuf), nullptr, 10);
-                break;
-            case HEXADECIMAL:
-            default:
-                outTextId = std::stoi(std::string(mTextIdBuf), nullptr, 16);
-                break;
-        }
-        return true;
-    } catch (const std::exception&) { return false; }
+    char* end=nullptr;auto value=strtoul(mTextIdBuf,&end,mTextIdBase==DECIMAL?10:16);
+    if(*end || value>UINT16_MAX)return false;
+    outTextId=static_cast<uint16_t>(value);return true;
 }
 
 void MessageDebug_StartTextBox(const char* tableId, uint16_t textId, uint8_t language) {

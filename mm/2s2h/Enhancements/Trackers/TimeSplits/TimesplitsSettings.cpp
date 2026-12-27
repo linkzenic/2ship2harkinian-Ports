@@ -5,6 +5,7 @@
 #include <ship/Context.h>
 #include <ship/window/Window.h>
 #include "2s2h/BenGui/UIWidgets.hpp"
+#include "2s2h/BenGui/MobileRandoFields.h"
 
 extern "C" {
 #include "variables.h"
@@ -741,6 +742,130 @@ void TimesplitsSettingsWindow::DrawElement() {
         RemoveSplitEntry(entryId, entryIndex);
         shouldRemoveEntry = false;
     }
+}
+
+std::vector<MobileSettingField> MobileTimeSplitFields() {
+    MobileRandoPage p;
+    p.section = "Timer";
+    p.toggle("Enable Time Splits", "gSettings.TimeSplits.Enable", 0, "Track progress against your split list.");
+    auto live = [&](const char* name, const char* key, uint32_t setting) {
+        auto& f = p.toggle(name, key);
+        auto write = f.write;
+        f.write = [write, setting](int v) {
+            write(v);
+            UpdateSplitSettings(setting);
+        };
+    };
+    live("Show headers", "gSettings.TimeSplits.ShowHeaders", SPLIT_HEADERS);
+    live("Hide background", "gSettings.TimeSplits.Opacity", SPLIT_OPACITY);
+    p.toggle("Highlight active split", "gSettings.TimeSplits.Highlight");
+    p.toggle("Follow active split", "gSettings.TimeSplits.Follow");
+    p.toggle("Compare splits", "gSettings.TimeSplits.Compare");
+    bool lists = !savedLists.empty() && savedLists.front() != "Create a List First";
+    if (lists && CVarGetInteger("gSettings.TimeSplits.Compare", 0)) {
+        auto& f = p.field("Comparison list");
+        f.choices = savedLists;
+        f.selected = comparedIndex;
+        f.write = [](int i) {
+            comparedIndex = i;
+            SplitLoadComparisonList();
+        };
+    }
+    p.section = "Saved lists";
+    auto& create =
+        p.field("Create list", "Save the current splits with a new name. Existing lists are not overwritten.");
+    create.setText = [](const std::string& s) {
+        if (s.find_first_not_of(" \t") == std::string::npos || s == "Create a List First" ||
+            std::find(savedLists.begin(), savedLists.end(), s) != savedLists.end())
+            return;
+        SplitSaveFileAction(SPLIT_SAVE, s);
+        SplitSaveFileAction(SPLIT_RETRIEVE, "");
+        auto pos = std::find(savedLists.begin(), savedLists.end(), s);
+        if (pos != savedLists.end())
+            selectedIndex = pos - savedLists.begin();
+    };
+    if (lists) {
+        auto& f = p.field("Selected list");
+        f.choices = savedLists;
+        f.selected = selectedIndex;
+        f.write = [](int i) { selectedIndex = i; };
+        p.action(
+            "Save splits", "Overwrite selected list",
+            [] {
+                if (selectedIndex < savedLists.size())
+                    SplitSaveFileAction(SPLIT_SAVE, savedLists[selectedIndex]);
+            },
+            true);
+        p.action(
+            "Load splits", "Load selected list",
+            [] {
+                if (selectedIndex < savedLists.size())
+                    SplitSaveFileAction(SPLIT_LOAD, savedLists[selectedIndex]);
+            },
+            true);
+    }
+    p.action(
+         "New attempt", "Restart attempt",
+         [] {
+             if (splitList.empty())
+                 return;
+             for (auto& s : splitList)
+                 s.splitStatus = SPLIT_INACTIVE;
+             splitList.front().splitStatus = SPLIT_ACTIVE;
+         },
+         true)
+        .disabled = splitList.empty();
+    p.action("Update split bests", "Update bests", [] { UpdateSplitBests(); }, true).disabled = splitList.empty();
+    p.section = "Add a split";
+    auto category = [&](const char* name, uint32_t first, uint32_t last) {
+        auto& f = p.field(name, "Choose an entry to append it to the current list.");
+        auto r = GetIndexRange(first, last);
+        std::vector<uint32_t> ids;
+        for (size_t i = r.startIndex; i <= r.endIndex && i < splitObjectList.size(); ++i) {
+            auto id = splitObjectList[i].splitId;
+            if (itemSubMenuList.contains(id)) {
+                for (auto variant : itemSubMenuList.at(id)) {
+                    ids.push_back(variant);
+                    f.choices.push_back(GetSplitObjectById(variant).splitName);
+                }
+            } else {
+                ids.push_back(id);
+                f.choices.push_back(splitObjectList[i].splitName);
+            }
+        }
+        f.write = [ids](int i) { AddSplitEntryById(ids.at(i)); };
+    };
+    category("Inventory", ITEM_OCARINA_OF_TIME, ITEM_BOTTLE);
+    category("Masks", ITEM_MASK_POSTMAN, ITEM_MASK_FIERCE_DEITY);
+    category("Songs", ITEM_SONG_TIME, ITEM_SONG_OATH);
+    category("Quest items", ITEM_REMAINS_ODOLWA, ITEM_BOMBERS_NOTEBOOK);
+    category("Magic and defense", SPLIT_SINGLE_MAGIC, SPLIT_DOUBLE_DEFENSE);
+    category("Bosses", SPLIT_KILLED_ODOLWA, SPLIT_KILLED_MAJORA);
+    auto& scenes = p.field("Entrances", "Choose a scene to append it to the list.");
+    for (auto& scene : sceneObjectList)
+        scenes.choices.push_back(scene.splitName);
+    scenes.write = [](int i) { AddSplitEntryBySceneId(sceneObjectList.at(i).splitId); };
+    p.section = "Current splits";
+    for (size_t i = 0; i < splitList.size(); ++i) {
+        auto& f = p.field(std::to_string(i + 1) + ". " + splitList[i].splitName);
+        if (i)
+            f.choices.push_back("Move earlier");
+        if (i + 1 < splitList.size())
+            f.choices.push_back("Move later");
+        f.choices.push_back("Remove split");
+        f.write = [i, choices = f.choices](int n) {
+            if (i >= splitList.size())
+                return;
+            auto op = choices.at(n);
+            if (op == "Remove split")
+                RemoveSplitEntry(splitList[i].splitId, i);
+            else if (op == "Move earlier" && i)
+                std::swap(splitList[i], splitList[i - 1]);
+            else if (op == "Move later" && i + 1 < splitList.size())
+                std::swap(splitList[i], splitList[i + 1]);
+        };
+    }
+    return std::move(p.rows);
 }
 
 void TimesplitsSettingsWindow::InitElement() {
