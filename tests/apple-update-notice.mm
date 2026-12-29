@@ -23,8 +23,14 @@
         NSCAssert(fabs(CGRectGetMaxX(safe)-CGRectGetMaxX(activeBanner.frame)-20*scale)<1, @"right edge");
         NSCAssert(fabs(CGRectGetMinY(activeBanner.frame)-CGRectGetMinY(safe)-16*scale)<1, @"top edge");
         TwoShipUpdateNoticeState(true,false);
+        TwoShipUpdateNoticeColors(0x441122, 0x882244);
         dispatch_async(dispatch_get_main_queue(), ^{
             NSCAssert(activeBanner.hidden, @"hide in settings");
+            NSArray* colors = ((CAGradientLayer*)activeBanner.layer).colors;
+            NSCAssert(colors.count == 2 &&
+                      CGColorEqualToColor((__bridge CGColorRef)colors[0], NoticeColor(0x441122).CGColor) &&
+                      CGColorEqualToColor((__bridge CGColorRef)colors[1], NoticeColor(0x882244).CGColor),
+                      @"existing update banner adopts the selected gradient");
             TwoShipUpdateNoticeState(false,false);
             dispatch_async(dispatch_get_main_queue(), ^{
                 NSCAssert(activeBanner && !activeBanner.hidden, @"restore before file select");

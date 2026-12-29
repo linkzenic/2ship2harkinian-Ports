@@ -1,5 +1,6 @@
 
 #include "Notification.h"
+#include <cmath>
 #if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
 #include "NoticeSkin.h"
 #endif
@@ -44,13 +45,18 @@ void Window::Draw() {
             return;
     }
 
-#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(0,0,0,0));
+    const float bgOpacity = std::clamp(CVarGetFloat("gNotifications.BgOpacity", 0.5f), 0.f, 1.f);
+#if defined(__TVOS__)
+    const bool useNoticeSkin = true;
+#elif defined(__ANDROID__) || defined(__IOS__)
+    const bool useNoticeSkin = CVarGetInteger("gSettings.Menu.MobileStyle", 0) == 0 ||
+                               CVarGetInteger("gSettings.Menu.MobileFollowColors", 0);
 #else
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, CVarGetFloat("gNotifications.BgOpacity", 0.5f)));
+    const bool useNoticeSkin = false;
 #endif
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, useNoticeSkin ? ImVec4(0, 0, 0, 0) : ImVec4(0, 0, 0, bgOpacity));
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 4.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, useNoticeSkin ? 10.0f : 4.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f * CVarGetFloat("gNotifications.Size", 1.8f), 6.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * CVarGetFloat("gNotifications.Size", 1.8f), 8.0f));
 
@@ -95,7 +101,9 @@ void Window::Draw() {
 
         ImGui::SetWindowPos(notificationPos);
 #if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
-        NoticeSkin::backdrop(std::clamp(CVarGetFloat("gNotifications.BgOpacity", 0.5f), 0.f, 1.f));
+        if (useNoticeSkin) {
+            NoticeSkin::backdrop(bgOpacity);
+        }
 #endif
         ImGui::AlignTextToFramePadding();
 
@@ -110,7 +118,12 @@ void Window::Draw() {
             ImGui::TextColored(notification.prefixColor, "%s", notification.prefix.c_str());
             ImGui::SameLine();
         }
-        ImGui::TextColored(notification.messageColor, "%s", notification.message.c_str());
+        ImVec4 msgColor = notification.messageColor;
+        if (useNoticeSkin && std::fabs(msgColor.x - 0.7f) < 1e-3f && std::fabs(msgColor.y - 0.7f) < 1e-3f &&
+            std::fabs(msgColor.z - 0.7f) < 1e-3f && std::fabs(msgColor.w - 1.0f) < 1e-3f) {
+            msgColor = ImVec4(0.92f, 0.96f, 1.0f, 1.0f);
+        }
+        ImGui::TextColored(msgColor, "%s", notification.message.c_str());
         if (!notification.suffix.empty()) {
             ImGui::SameLine();
             ImGui::TextColored(notification.suffixColor, "%s", notification.suffix.c_str());

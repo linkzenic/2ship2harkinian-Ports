@@ -79,8 +79,15 @@ public class MainActivity extends SDLActivity{
     private boolean supportFilesNeedRefresh;
     private boolean recoverWithoutMods;
     private final AppUpdate updates = new AppUpdate(this);
-    public void updateLaunchNotice(boolean menu, boolean ended, boolean check) {
+    int noticeTop = 0x20102e, noticeBottom = 0x4c226e;
+    public void updateLaunchNotice(boolean menu, boolean ended, boolean check, int top, int bottom) {
         runOnUiThread(() -> {
+            if (noticeTop != top || noticeBottom != bottom) {
+                noticeTop = top;
+                noticeBottom = bottom;
+                updates.refreshColors();
+                if (statusNotice != null) statusNotice.refreshColors(this);
+            }
             updates.updateLaunchNotice(menu, ended);
             if (check) updates.check();
         });

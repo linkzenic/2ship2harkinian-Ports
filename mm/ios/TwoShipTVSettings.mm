@@ -409,6 +409,7 @@ static bool nameReady, nameAccepted;
 static std::string nameResult;
 @interface TSNameField : UITextField <UITextFieldDelegate>
 @property(nonatomic) unsigned request;
+@property(nonatomic) BOOL settingEntry;
 @end
 @implementation TSNameField
 - (void)finish:(BOOL)accepted {
@@ -424,11 +425,12 @@ static std::string nameResult;
 }
 - (BOOL)textField:(UITextField*)field shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString*)text {
     NSString* candidate=[field.text stringByReplacingCharactersInRange:range withString:text];
+    if (self.settingEntry) return candidate.length <= 255;
     NSCharacterSet* allowed=[NSCharacterSet characterSetWithCharactersInString:@"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz -."];
     return candidate.length<=8 && [candidate rangeOfCharacterFromSet:allowed.invertedSet].location==NSNotFound;
 }
 - (BOOL)textFieldShouldReturn:(UITextField*)field {
-    if (![field.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length) return NO;
+    if (!self.settingEntry && ![field.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length) return NO;
     [self finish:YES]; return YES;
 }
 - (void)textFieldDidEndEditing:(UITextField*)field { [self finish:NO]; }
@@ -437,15 +439,16 @@ static std::string nameResult;
 namespace TVSettings {
 static TSSettingsPanel* panel;
 static TSNameField* nameField;
-void BeginNameEntry(const std::string& text) {
+void BeginNameEntry(const std::string& text, const std::string& setting) {
     unsigned token;
     { std::lock_guard guard(nameLock); token=++nameRequest; nameReady=false; nameAccepted=false; nameResult.clear(); }
     NSString* initial=[NSString stringWithUTF8String:text.c_str()] ?: @"";
+    NSString* label=setting.empty()?nil:[NSString stringWithUTF8String:setting.c_str()];
     dispatch_async(dispatch_get_main_queue(), ^{
         { std::lock_guard guard(nameLock); if (token!=nameRequest) return; }
         TSNameField* f=[[TSNameField alloc] initWithFrame:CGRectMake(0,0,440,72)];
-        nameField=f; f.request=token; f.delegate=f; f.text=initial; f.placeholder=@"Player Name";
-        f.accessibilityLabel=@"Player Name"; f.returnKeyType=UIReturnKeyDone;
+        nameField=f; f.request=token; f.delegate=f; f.text=initial; f.settingEntry=label!=nil;
+        f.placeholder=label ?: @"Player Name"; f.accessibilityLabel=f.placeholder; f.returnKeyType=UIReturnKeyDone;
         f.autocorrectionType=UITextAutocorrectionTypeNo; f.autocapitalizationType=UITextAutocapitalizationTypeNone;
         UIWindow* w=panel.window; f.center=CGPointMake(CGRectGetMidX(w.bounds),CGRectGetMidY(w.bounds));
         [w addSubview:f];

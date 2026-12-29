@@ -48,6 +48,8 @@ jobs:
           /tmp/mobile-input-test
           g++ -std=c++20 -O2 -Wall -Wextra -Werror tests/touch-free-look.cpp -o /tmp/touch-free-look-test
           /tmp/touch-free-look-test
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I. tests/notice-skin-palette.cpp -o /tmp/notice-skin-palette-test
+          /tmp/notice-skin-palette-test
 
       - name: Install dependencies
         run: |

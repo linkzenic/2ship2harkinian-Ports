@@ -1,6 +1,5 @@
 package com.twoshipfork.mm;
 
-import android.app.Activity;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
@@ -15,16 +14,12 @@ final class UpdateStrip extends LinearLayout {
     private static final int MUTED = 0xffede7fa, READY = 0xffffffff, FOCUS = 0xff20102e;
     private final TextView status;
 
-    UpdateStrip(Activity activity, String message, String action, Runnable accept, String dismiss, Runnable cancel) {
+    UpdateStrip(MainActivity activity, String message, String action, Runnable accept, String dismiss, Runnable cancel) {
         super(activity);
         setOrientation(VERTICAL);
         setGravity(Gravity.CENTER_HORIZONTAL);
         setPadding(dp(12), dp(11), dp(12), dp(2));
-        GradientDrawable panel = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xf520102e, 0xf54c226e});
-        panel.setCornerRadius(dp(12));
-        panel.setStroke(dp(1), 0xccffffff);
-        setBackground(panel);
+        refreshColors(activity);
         status = label(message, MUTED);
         status.setMaxWidth(Math.min(dp(370), (int)(getResources().getDisplayMetrics().widthPixels * .75f)));
         status.setGravity(Gravity.CENTER);
@@ -47,6 +42,14 @@ final class UpdateStrip extends LinearLayout {
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+
+    void refreshColors(MainActivity activity) {
+        GradientDrawable panel = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xf5000000 | activity.noticeTop, 0xf5000000 | activity.noticeBottom});
+        panel.setCornerRadius(dp(12));
+        panel.setStroke(dp(1), 0xccffffff);
+        setBackground(panel);
+    }
 
     private TextView label(String text, int color) {
         TextView label = new TextView(getContext());

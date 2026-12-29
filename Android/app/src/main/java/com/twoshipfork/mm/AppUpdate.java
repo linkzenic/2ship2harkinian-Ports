@@ -1,6 +1,5 @@
 package com.twoshipfork.mm;
 
-import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -19,13 +18,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class AppUpdate {
     private static final AtomicBoolean checked = new AtomicBoolean();
     private static final String APK_TYPE = "application/vnd.android.package-archive";
-    private final Activity activity;
+    private final MainActivity activity;
     private final UpdateTransfer transfer = new UpdateTransfer();
     private volatile boolean closed;
     private boolean resumed;
     private boolean awaitingPermission;
     private Runnable pending;
     private UpdateStrip strip;
+    void refreshColors() {
+        if (strip != null) strip.refreshColors(activity);
+    }
     private final LaunchNotice launchNotice = new LaunchNotice();
     void updateLaunchNotice(boolean menu, boolean end) {
         launchNotice.update(menu, end);
@@ -43,7 +45,7 @@ final class AppUpdate {
     private File verified;
 
 
-    AppUpdate(Activity activity) {
+    AppUpdate(MainActivity activity) {
         this.activity = activity;
     }
 

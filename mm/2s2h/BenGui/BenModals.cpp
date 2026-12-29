@@ -72,8 +72,9 @@ void BenModalWindow::DrawElement() {
         ImGui::SetNextWindowSizeConstraints(
             ImVec2(0.0f, 0.0f), ImVec2(viewport->WorkSize.x * 0.9f, viewport->WorkSize.y * 0.9f));
 #ifdef TWO_SHIP_NOTICE_MODAL
+        const auto noticePalette = NoticeSkin::current();
         MobileSkin::MobileDialog card(OTRGlobals::Instance ? OTRGlobals::Instance->fontStandardLargest : nullptr,
-                                      {NoticeSkin::top, NoticeSkin::bottom, NoticeSkin::bottom}, false);
+                                      { noticePalette.top, noticePalette.bottom, noticePalette.accent }, false);
 #endif
         if (ImGui::BeginPopupModal(curModal.title_.c_str(), NULL,
                                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize |

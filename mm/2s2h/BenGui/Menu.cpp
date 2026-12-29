@@ -20,6 +20,8 @@
 #include <SDL.h>
 #endif
 #ifdef __TVOS__
+#include "MobileSettingsFields.h"
+#include "TVRandoNavigation.h"
 #include "ios/TwoShipTVSettings.h"
 #include "HudEditor.h"
 #include <libultraship/controller/controldevice/controller/Controller.h>
@@ -50,10 +52,14 @@ const char* TwoShipTVReleaseTag();
 #include "variables.h"
 #include <algorithm>
 #include <tuple>
+#if defined(__ANDROID__) || defined(__IOS__) || defined(__TVOS__)
+#include "NoticeSkin.h"
+#endif
 #if defined(__ANDROID__)
 #include <jni.h>
 #elif defined(__IOS__) || defined(__TVOS__)
 void TwoShipUpdateNoticeState(bool menu, bool ended);
+void TwoShipUpdateNoticeColors(int top, int bottom);
 #endif
 #include <ship/config/Config.h>
 
@@ -649,25 +655,37 @@ void Menu::Draw() {
     // The title demo is also a PlayState. Only actual gameplay or file select ends the offer.
     static bool launchEnded = false;
     static int previousNoticeState = -1;
+    static int previousTheme = -2;
+    const int theme = CVarGetInteger("gSettings.Menu.MobileFollowColors", 0)
+                          ? CVarGetInteger("gSettings.Menu.Theme", UIWidgets::LightBlue) : -1;
     launchEnded |= gFileSelectState != nullptr || (gPlayState && gSaveContext.gameMode == GAMEMODE_NORMAL);
     const int noticeState = launchEnded ? 2 : int(IsVisible());
-    if (noticeState != previousNoticeState) {
+    if (noticeState != previousNoticeState || theme != previousTheme) {
+        const auto palette = NoticeSkin::current();
+        const auto rgb = [](ImVec4 c) {
+            return (IM_F32_TO_INT8_SAT(c.x) << 16) | (IM_F32_TO_INT8_SAT(c.y) << 8) | IM_F32_TO_INT8_SAT(c.z);
+        };
 #ifdef __ANDROID__
         auto* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
         auto activity = static_cast<jobject>(SDL_AndroidGetActivity());
         if (env && activity) {
             auto type = env->GetObjectClass(activity);
-            auto method = env->GetMethodID(type, "updateLaunchNotice", "(ZZZ)V");
+            auto method = env->GetMethodID(type, "updateLaunchNotice", "(ZZZII)V");
             if (method) env->CallVoidMethod(activity, method, (jboolean)IsVisible(), (jboolean)launchEnded,
-                                            (jboolean)(previousNoticeState < 0 && CVarGetInteger("gSettings.CheckForUpdates", 1)));
+                                            (jboolean)(previousNoticeState < 0 && CVarGetInteger("gSettings.CheckForUpdates", 1)),
+                                            (jint)rgb(palette.top), (jint)rgb(palette.bottom));
             if (env->ExceptionCheck()) env->ExceptionClear();
             env->DeleteLocalRef(type);
             env->DeleteLocalRef(activity);
             previousNoticeState = noticeState;
+            previousTheme = theme;
         }
 #else
+        if (previousTheme != theme || previousNoticeState < 0)
+            TwoShipUpdateNoticeColors(rgb(palette.top), rgb(palette.bottom));
         TwoShipUpdateNoticeState(IsVisible(), launchEnded);
         previousNoticeState = noticeState;
+        previousTheme = theme;
 #endif
     }
 #endif

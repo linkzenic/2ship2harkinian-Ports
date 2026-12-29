@@ -946,16 +946,29 @@ void BenMenu::AddSettings() {
         .Options(CheckboxOptions().DefaultValue(true).Tooltip(
             "Use touch or a controller to navigate settings. Turn this off to return to Classic."));
     AddWidget(path,"Follow Classic Colors",WIDGET_CVAR_CHECKBOX).CVar("gSettings.Menu.MobileFollowColors")
-        .Options(CheckboxOptions().DefaultValue(false).Tooltip("Use your Classic theme and background opacity in the Modern menu."));
+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger("gSettings.Menu.MobileStyle", 0) != 0; })
+        .Options(CheckboxOptions().DefaultValue(false).Tooltip(
+            "Use your Classic theme and background opacity in the Modern menu, modals, and notifications."));
+    auto classicAppearance = [](WidgetInfo& info) {
+        info.options->disabled =
+            CVarGetInteger("gSettings.Menu.MobileStyle", 0) == 0 && !CVarGetInteger("gSettings.Menu.MobileFollowColors", 0);
+        if (info.options->disabled) info.options->disabledTooltip = "Turn on Follow Classic Colors to change this setting.";
+    };
 #endif
     AddWidget(path, "Menu Theme", WIDGET_CVAR_COMBOBOX)
         .CVar("gSettings.Menu.Theme")
+#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+        .PreFunc(classicAppearance)
+#endif
         .Options(ComboboxOptions()
                      .Tooltip("Changes the Theme of the Menu Widgets.")
                      .ComboMap(&menuThemeOptions)
                      .DefaultIndex(Colors::LightBlue));
     AddWidget(path, "Menu Background Opacity", WIDGET_CVAR_SLIDER_FLOAT)
         .CVar("gSettings.Menu.BackgroundOpacity")
+#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+        .PreFunc(classicAppearance)
+#endif
         .Options(FloatSliderOptions().DefaultValue(0.85f).IsPercentage().Tooltip(
             "Sets the opacity of the background of the port menu."));
 #if defined(__ANDROID__)

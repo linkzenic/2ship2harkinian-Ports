@@ -75,6 +75,9 @@ std::string TVName(std::string name) {
 #include "TVSaveControls.inc"
 
 struct TVNavigation {
+    // Each level names the registry page and its destination within that page.
+    TVRandoNavigation rando;
+    std::function<void(const std::string&)> randoText;
     TVSaveNavigation save;
     int tab = 0;
     std::map<std::string,std::string> subTabs;
@@ -116,9 +119,19 @@ void Menu::DrawTVSettings(bool opening) {
         input.capture={};
         input.draining=false;
     }
-    const bool capturing=input.poll() || nav.save.naming;
+    const bool capturing=input.poll() || nav.save.naming || bool(nav.randoText);
+    if (nav.randoText) {
+        std::string text;
+        bool accepted=false;
+        if (opening || TVSettings::PollNameEntry(text,accepted)) {
+            if (opening) TVSettings::CancelNameEntry();
+            else if (accepted) nav.randoText(text);
+            nav.randoText={};
+        }
+    }
     static std::vector<TVTab> pages;
     if (opening || pages.empty()) {
+        nav.rando.path.clear();
         nav.save.back();
         nav.editor.clear();
         nav.held=ImGuiKey_None;
@@ -176,6 +189,7 @@ void Menu::DrawTVSettings(bool opening) {
         if (tour++>int(pages.size())*3) {tour=0;change=0;}
     }
     if (change) {
+        nav.rando.path.clear();
         nav.save.back();
         nav.group.clear();
         nav.letter.clear();
@@ -253,6 +267,65 @@ void Menu::DrawTVSettings(bool opening) {
     };
 
     auto sections=page.sections;
+    const int trigger=capturing ? 0 : int(ImGui::IsKeyPressed(ImGuiKey_GamepadR2,false))-
+                      int(ImGui::IsKeyPressed(ImGuiKey_GamepadL2,false));
+    const bool rando=page.title=="RANDO" && !browsing;
+    if (rando) {
+        sections.clear();
+        for (const auto& tab:nav.rando.tabs()) screen.subTabs.push_back(tab.name);
+        auto& sub=nav.subTabs[page.title];
+        int i=nav.rando.select(sub,change?0:trigger);
+        const auto& tab=nav.rando.tabs()[i];
+        if (trigger && !change) {
+            nav.editor.clear();
+            nav.group.clear();
+        }
+        screen.subTab=i;
+        sub=screen.subTabs[i];
+        auto enter=[](std::string source,std::string dest){
+            return [source,dest]{nav.rando.path.emplace_back(source,dest);};
+        };
+        for (const auto& source:tab.sources) {
+            if (nav.rando.path.empty() && tab.listSources) {
+                TVControl c;
+                c.row={source,"Open","Press A to open, B to return.",sub};
+                c.action=enter(source,"");
+                controls.push_back(std::move(c));
+                continue;
+            }
+            if (!nav.rando.path.empty() && source!=nav.rando.path.back().first) continue;
+            for (auto& f:MobileRandoFields(source,nav.rando.path.empty()?"":nav.rando.path.back().second)) {
+                TVControl c;
+                c.row={f.name,f.value,f.help,f.group,f.toggle?f.selected:-1,f.disabled};
+                c.selection=f.selected;
+                c.apply=f.write;
+                for (int j=0;j<int(f.choices.size());++j) c.choices.emplace_back(j,f.choices[j]);
+                if (f.selected>=0 && f.selected<int(f.choices.size())) c.row.value=f.choices[f.selected];
+                if (!f.destination.empty()) c.action=enter(source,f.destination);
+                else if (f.setText) c.action=[write=f.setText,name=f.name,value=f.value] {
+                    nav.randoText=write;
+                    TVSettings::BeginNameEntry(value,name);
+                };
+                else if (f.setNumber) {
+                    auto fmt=[](double v){return fmt::format("{:.4g}",v);};
+                    auto range=[lo=f.minimum,hi=f.maximum,fmt](double v){
+                        return TVSettings::Row::Range{fmt(lo),fmt(hi),hi>lo?(v-lo)/(hi-lo):0.};
+                    };
+                    c.row.range=range(f.number);
+                    c.adjust=[v=f.number,lo=f.minimum,hi=f.maximum,step=f.step>0?f.step:1.,write=f.setNumber,fmt,range](int dir,TVSettings::Row& row){
+                        double next=std::clamp(v+dir*step,lo,hi);
+                        if(next!=v) write(next);
+                        row.value=fmt(next); row.range=range(next);
+                    };
+                } else if (f.run && f.confirm) {
+                    c.needsConfirmation=true; c.selection=0;
+                    c.choices={{0,"Cancel"},{1,f.actionLabel}};
+                    c.apply=[run=f.run](int choice){if(choice==1)run();};
+                } else if (f.run) c.action=f.run;
+                controls.push_back(std::move(c));
+            }
+        }
+    }
     if (browsing) {
         sections.clear();
         for (auto& tab:pages) for (auto& path:tab.sections)
@@ -466,10 +539,8 @@ void Menu::DrawTVSettings(bool opening) {
         };
         add(std::move(index),"Settings","Quick access");
     }
-    const int trigger=capturing ? 0 : int(ImGui::IsKeyPressed(ImGuiKey_GamepadR2,false))-
-                      int(ImGui::IsKeyPressed(ImGuiKey_GamepadL2,false));
     auto& sub=nav.subTabs[page.title];
-    if (!browsing && !controls.empty()) {
+    if (!rando && !browsing && !controls.empty()) {
         // Only advertise pages that contain visible settings. Keep a row per page, not per tab index.
         for (const auto& label:groups) {
             if (std::find(screen.subTabs.begin(),screen.subTabs.end(),label)==screen.subTabs.end())
@@ -518,7 +589,9 @@ void Menu::DrawTVSettings(bool opening) {
     if (!nav.save.category.empty()) nav.save.rows(controls);
     const bool editingSave=!nav.save.category.empty();
     if (editingSave) screen.subTabs[screen.subTab]="Editor: "+nav.save.category;
-    int& selected=editingSave ? nav.save.index : browsing?nav.searchRow:nav.positions[{page.title,sub}];
+    std::string positionKey=sub;
+    if (rando) for (const auto& [source,dest]:nav.rando.path) positionKey+="/"+source+":"+dest;
+    int& selected=editingSave ? nav.save.index : browsing?nav.searchRow:nav.positions[{page.title,positionKey}];
     int count=(int)controls.size();
     selected=std::clamp(selected,0,count-1);
     if (previewBindings) {
@@ -593,6 +666,8 @@ void Menu::DrawTVSettings(bool opening) {
             control.apply(control.choices[nav.choice].first);
             nav.editor.clear();
         } else nav.choice=std::clamp(nav.choice+vertical,0,std::max(0,(int)control.choices.size()-1));
+    } else if (dismiss && rando && nav.rando.back()) {
+        return;
     } else if (dismiss && browsing) {
         nav.letter.clear();
         return;

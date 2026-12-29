@@ -8,10 +8,15 @@
 + (Class)layerClass { return CAGradientLayer.class; }
 @end
 
+// Main-queue state; early setup notices use purple before game settings are loaded.
+static int noticeTop = 0x20102e, noticeBottom = 0x4c226e;
+static UIColor* NoticeColor(int rgb) {
+    return [UIColor colorWithRed:((rgb >> 16) & 255) / 255.0 green:((rgb >> 8) & 255) / 255.0
+                            blue:(rgb & 255) / 255.0 alpha:.98];
+}
 static void StyleNoticePanel(UIView* panel, CGFloat scale) {
     CAGradientLayer* gradient = (CAGradientLayer*)panel.layer;
-    gradient.colors = @[(id)[UIColor colorWithRed:.125 green:.063 blue:.18 alpha:.98].CGColor,
-                        (id)[UIColor colorWithRed:.30 green:.133 blue:.43 alpha:.98].CGColor];
+    gradient.colors = @[(id)NoticeColor(noticeTop).CGColor, (id)NoticeColor(noticeBottom).CGColor];
     panel.layer.cornerRadius = 12 * scale;
     panel.layer.borderWidth = scale;
     panel.layer.borderColor = [UIColor colorWithWhite:1 alpha:.8].CGColor;
@@ -186,6 +191,14 @@ void ShowUpdate(NSString* version) {
 }
 } // namespace
 
+
+void TwoShipUpdateNoticeColors(int top, int bottom) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        noticeTop = top;
+        noticeBottom = bottom;
+        if (activeBanner) StyleNoticePanel(activeBanner, TARGET_OS_TV ? 2 : 1);
+    });
+}
 
 void TwoShipUpdateNoticeState(bool menu, bool end) {
     dispatch_async(dispatch_get_main_queue(), ^{
